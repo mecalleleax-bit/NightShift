@@ -1,0 +1,1954 @@
+<!doctype html>
+<html lang="ko">
+<head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>밝은 밤 (BrightNight) — 성수 야간 보행환경 · 조명 점검 플랫폼</title>
+<meta name="description" content="서울 성수 권역 50m PostGIS 공간격자와 실시간 가중 A*로 어두운 골목을 피해 밝은 귀갓길을 비교하고 성동구 조명 점검 우선순위를 도출하는 플랫폼">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root {
+    --bg: #050a14;
+    --glass: rgba(10, 17, 31, 0.86);
+    --glass-strong: rgba(8, 14, 26, 0.94);
+    --card: rgba(17, 28, 49, 0.72);
+    --card-hover: rgba(28, 44, 76, 0.86);
+    --border: rgba(255, 255, 255, 0.10);
+    --border-hi: rgba(255, 255, 255, 0.22);
+    --amber: #fbbf24;
+    --amber-2: #fde047;
+    --amber-soft: rgba(251, 191, 36, 0.15);
+    --amber-border: rgba(251, 191, 36, 0.46);
+    --cyan: #38bdf8;
+    --cyan-soft: rgba(56, 189, 248, 0.15);
+    --emerald: #34d399;
+    --emerald-soft: rgba(52, 211, 153, 0.15);
+    --coral: #fb7185;
+    --coral-soft: rgba(251, 113, 133, 0.16);
+    --violet: #a78bfa;
+    --violet-soft: rgba(167, 139, 250, 0.15);
+    --text: #f8fafc;
+    --text-2: #cbd5e1;
+    --muted: #94a3b8;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --shadow-xl: 0 24px 60px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    --shadow-sm: 0 8px 24px rgba(0, 0, 0, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    width: 100%; height: 100%; max-width: 100vw; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+    font-feature-settings: "tnum" on, "lnum" on;
+    -webkit-font-smoothing: antialiased;
+    word-break: keep-all;
+  }
+
+  #map { position: fixed; inset: 0; width: 100%; height: 100%; background: #070d18; z-index: 1; transition: background 0.3s ease; }
+  body.light-map #map { background: #e2e8f0; }
+  .osm-midnight-tiles { filter: invert(100%) hue-rotate(196deg) brightness(88%) contrast(98%) saturate(58%); }
+  .leaflet-top.leaflet-right { top: 68px !important; right: 16px !important; }
+  .leaflet-control-attribution {
+    background: rgba(5, 10, 20, 0.68) !important; color: #64748b !important;
+    font-size: 9.5px !important; backdrop-filter: blur(8px);
+  }
+  .leaflet-control-attribution a { color: #94a3b8 !important; }
+  .leaflet-bar {
+    border: 1px solid var(--border-hi) !important; box-shadow: var(--shadow-sm) !important;
+    border-radius: 12px !important; overflow: hidden;
+  }
+  .leaflet-bar a {
+    background: var(--glass) !important; color: #e2e8f0 !important;
+    border-bottom: 1px solid var(--border) !important; backdrop-filter: blur(16px);
+    width: 32px !important; height: 32px !important; line-height: 32px !important;
+    transition: background 0.16s, color 0.16s;
+  }
+  .leaflet-bar a:hover { background: var(--amber-soft) !important; color: var(--amber) !important; }
+  .leaflet-popup-content-wrapper {
+    background: var(--glass-strong); color: var(--text);
+    border: 1px solid var(--border-hi); border-radius: 16px;
+    box-shadow: var(--shadow-xl); backdrop-filter: blur(20px);
+  }
+  .leaflet-popup-tip { background: var(--glass-strong); }
+  .leaflet-popup-close-button { color: var(--muted) !important; top: 10px !important; right: 10px !important; }
+
+  @keyframes routeFlow { to { stroke-dashoffset: -36; } }
+  @keyframes pulseDot {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.55); }
+    50% { box-shadow: 0 0 0 5px rgba(52, 211, 153, 0); }
+  }
+  @keyframes paneFadeIn {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .bright-route-flow { stroke-dasharray: 10 8; animation: routeFlow 1.15s linear infinite; }
+
+  /* Floating Top HUD Bar */
+  .top-hud {
+    position: fixed; top: 14px; left: 16px; right: 16px; z-index: 950;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    pointer-events: none; max-width: calc(100vw - 32px);
+  }
+  .brand-pill {
+    pointer-events: auto; display: flex; align-items: center; gap: 10px;
+    background: var(--glass); border: 1px solid var(--border-hi);
+    backdrop-filter: blur(24px) saturate(140%); -webkit-backdrop-filter: blur(24px) saturate(140%);
+    padding: 6px 10px 6px 8px; border-radius: 16px; box-shadow: var(--shadow-xl);
+    min-width: 0;
+  }
+  .brand-orb {
+    width: 32px; height: 32px; border-radius: 10px; flex-shrink: 0;
+    background: radial-gradient(circle at 30% 25%, #fef9c3, #fbbf24 55%, #b45309 100%);
+    box-shadow: 0 0 22px rgba(251, 191, 36, 0.45), inset 0 1px 2px rgba(255,255,255,0.6);
+    display: flex; align-items: center; justify-content: center;
+    color: #070d18; font-size: 16px; font-weight: 900;
+  }
+  .brand-text { display: flex; flex-direction: column; line-height: 1.2; padding-right: 2px; min-width: 0; }
+  .brand-name { font-size: 15px; font-weight: 800; letter-spacing: -0.35px; white-space: nowrap; }
+  .brand-name span { color: var(--amber); }
+  .brand-sub { font-size: 10.6px; color: var(--muted); font-weight: 500; margin-top: 1px; white-space: nowrap; }
+
+  .icon-btn {
+    border: 1px solid var(--border); background: rgba(255,255,255,0.05); color: var(--text-2);
+    height: 30px; padding: 0 9px; border-radius: 10px; cursor: pointer; font-size: 11.2px; font-weight: 700;
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px; transition: all 0.16s;
+    white-space: nowrap; flex-shrink: 0;
+  }
+  .icon-btn:hover { border-color: var(--amber-border); color: var(--amber); background: var(--amber-soft); }
+  .icon-btn.circle { width: 30px; padding: 0; border-radius: 50%; }
+
+  .telemetry-bar {
+    pointer-events: auto; display: flex; align-items: center; gap: 5px;
+    background: var(--glass); border: 1px solid var(--border-hi);
+    backdrop-filter: blur(24px) saturate(140%); -webkit-backdrop-filter: blur(24px) saturate(140%);
+    padding: 5px 7px; border-radius: 999px; box-shadow: var(--shadow-xl);
+    min-width: 0;
+  }
+  .status-chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11px; font-weight: 600; padding: 5px 10px; border-radius: 999px;
+    background: rgba(255,255,255,0.04); color: var(--text-2); white-space: nowrap;
+  }
+  .status-chip .dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--emerald);
+    box-shadow: 0 0 10px var(--emerald); flex-shrink: 0;
+    animation: pulseDot 2.2s infinite;
+  }
+  .status-chip.live { background: var(--emerald-soft); color: #a7f3d0; border: 1px solid rgba(52, 211, 153, 0.22); }
+  .status-chip.amber { background: var(--amber-soft); color: #fef08a; font-family: var(--mono); font-size: 10.4px; border: 1px solid rgba(251, 191, 36, 0.22); }
+  .status-chip.cyan { background: var(--cyan-soft); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.22); }
+
+  /* Floating Left Command Drawer */
+  .drawer {
+    position: fixed; top: 72px; left: 16px; bottom: 16px; width: clamp(364px, 31vw, 416px); z-index: 920;
+    background: var(--glass); border: 1px solid var(--border-hi);
+    border-radius: 22px; backdrop-filter: blur(28px) saturate(145%); -webkit-backdrop-filter: blur(28px) saturate(145%);
+    box-shadow: var(--shadow-xl);
+    display: flex; flex-direction: column; overflow: hidden;
+    transition: transform 0.28s var(--ease), opacity 0.22s, height 0.28s var(--ease);
+  }
+  .drawer.hidden-desktop { transform: translateX(-450px); opacity: 0; pointer-events: none; }
+  .reopen-btn {
+    position: fixed; top: 72px; left: 16px; z-index: 915;
+    display: none; align-items: center; gap: 7px;
+    background: var(--glass); border: 1px solid var(--amber-border); color: #fef3c7;
+    padding: 10px 15px; border-radius: 14px; font-size: 12.5px; font-weight: 800;
+    cursor: pointer; backdrop-filter: blur(20px); box-shadow: var(--shadow-xl);
+    transition: transform 0.16s var(--ease), background 0.16s;
+  }
+  .reopen-btn:hover { transform: translateY(-1px); background: var(--glass-strong); }
+  .reopen-btn.show { display: inline-flex; }
+  .mobile-handle { display: none; }
+
+  /* Segmented Tab Bar */
+  .tab-bar-wrap {
+    padding: 9px 11px 8px; background: rgba(5, 10, 20, 0.48);
+    border-bottom: 1px solid var(--border); flex-shrink: 0;
+    display: flex; align-items: center; gap: 7px;
+  }
+  .tab-bar {
+    flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+    background: rgba(255,255,255,0.04); padding: 3px; border-radius: 12px;
+    border: 1px solid rgba(255,255,255,0.06); min-width: 0;
+  }
+  .tab-btn {
+    border: none; background: transparent; color: var(--muted);
+    font-size: 12px; font-weight: 700; padding: 7px 4px; border-radius: 9px;
+    cursor: pointer; transition: all 0.18s var(--ease); display: flex; align-items: center; justify-content: center; gap: 4px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tab-btn:hover { color: var(--text); background: rgba(255,255,255,0.03); }
+  .tab-btn.active {
+    background: linear-gradient(180deg, rgba(251, 191, 36, 0.24), rgba(251, 191, 36, 0.12));
+    color: #fef3c7;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.32), inset 0 0 0 1px rgba(251, 191, 36, 0.48);
+  }
+
+  .tab-pane {
+    flex: 1; overflow-y: auto; overflow-x: hidden; padding: 11px 12px 15px; display: none; flex-direction: column; gap: 10px;
+  }
+  .tab-pane.active { display: flex; animation: paneFadeIn 0.22s var(--ease); }
+  .tab-pane::-webkit-scrollbar, .b2g-list::-webkit-scrollbar, .report-list::-webkit-scrollbar { width: 4px; }
+  .tab-pane::-webkit-scrollbar-thumb, .b2g-list::-webkit-scrollbar-thumb, .report-list::-webkit-scrollbar-thumb {
+    background: rgba(148,163,184,0.24); border-radius: 99px;
+  }
+
+  /* Quick Start Guide Banner */
+  .guide-card {
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.14), rgba(17, 27, 46, 0.85));
+    border: 1px solid rgba(56, 189, 248, 0.34);
+    border-radius: 15px; padding: 11px 12px; display: none; flex-direction: column; gap: 8px;
+  }
+  .guide-card.open { display: flex; }
+  .guide-head { display: flex; justify-content: space-between; align-items: center; }
+  .guide-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .g-step {
+    background: rgba(5, 10, 20, 0.52); border: 1px solid var(--border);
+    border-radius: 10px; padding: 8px; font-size: 10.4px; line-height: 1.4; color: var(--text-2);
+  }
+  .g-step b { display: block; color: #bae6fd; font-size: 10.8px; margin-bottom: 2px; }
+
+  /* Step 1: Origin -> Destination + Search Dropdown */
+  .route-box {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 16px; padding: 11px 12px;
+    display: flex; flex-direction: column; gap: 9px; position: relative;
+  }
+  .od-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .od-rail { display: flex; flex-direction: column; align-items: center; gap: 3px; width: 12px; flex-shrink: 0; }
+  .od-dot-s { width: 9px; height: 9px; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 8px var(--cyan); }
+  .od-line { width: 2px; height: 22px; background: repeating-linear-gradient(to bottom, rgba(148,163,184,0.45) 0 3px, transparent 3px 6px); }
+  .od-dot-e { width: 9px; height: 9px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+
+  .od-fields { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .od-btn {
+    width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: rgba(6, 12, 22, 0.72); border: 1px solid var(--border);
+    border-radius: 11px; padding: 8px 11px; cursor: pointer; text-align: left;
+    color: var(--text); transition: all 0.16s; min-width: 0;
+  }
+  .od-btn:hover { border-color: var(--border-hi); background: rgba(15, 25, 44, 0.9); }
+  .od-btn.picking { border-color: var(--cyan); background: var(--cyan-soft); box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.18); }
+  .od-btn-lbl { font-size: 9.8px; color: var(--muted); font-weight: 700; display: block; }
+  .od-btn-val { font-size: 12.5px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+  .od-btn-act { font-size: 10px; font-weight: 700; color: var(--cyan); white-space: nowrap; flex-shrink: 0; }
+
+  .swap-btn {
+    width: 32px; height: 32px; border-radius: 10px; flex-shrink: 0;
+    border: 1px solid var(--border); background: rgba(255,255,255,0.04); color: var(--text-2);
+    cursor: pointer; font-size: 14px; display: flex; align-items: center; justify-content: center; transition: all 0.16s;
+  }
+  .swap-btn:hover { border-color: var(--amber-border); color: var(--amber); background: var(--amber-soft); transform: rotate(180deg); }
+
+  /* Inline Place/Road Search Panel */
+  .search-pop {
+    display: none; flex-direction: column; gap: 6px;
+    background: rgba(5, 10, 20, 0.96); border: 1px solid rgba(56, 189, 248, 0.45);
+    border-radius: 12px; padding: 9px; margin-top: 2px;
+  }
+  .search-pop.open { display: flex; }
+  .search-top { display: flex; gap: 6px; }
+  .search-results { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto; }
+  .sr-item {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    padding: 7px 9px; border-radius: 8px; background: rgba(255,255,255,0.03);
+    border: 1px solid transparent; cursor: pointer; font-size: 11.4px; color: var(--text-2); text-align: left;
+  }
+  .sr-item:hover { background: var(--amber-soft); border-color: var(--amber-border); color: #fef3c7; }
+  .sr-item small { font-size: 10px; color: var(--muted); white-space: nowrap; }
+
+  /* Quick Course Chips */
+  .chips-hdr { display: flex; justify-content: space-between; align-items: center; font-size: 10.6px; color: var(--muted); font-weight: 600; gap: 6px; }
+  .preset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .preset-btn {
+    background: rgba(6, 12, 22, 0.65); border: 1px solid var(--border);
+    color: var(--text-2); border-radius: 11px; padding: 7px 9px;
+    font-size: 11.2px; font-weight: 700; text-align: left; cursor: pointer;
+    transition: all 0.16s var(--ease); line-height: 1.3; min-width: 0;
+  }
+  .preset-btn:hover { border-color: rgba(251, 191, 36, 0.48); background: var(--card-hover); color: #fff; transform: translateY(-1px); }
+  .preset-btn.active {
+    background: var(--amber-soft); border-color: var(--amber); color: #fef3c7;
+    box-shadow: 0 4px 14px rgba(251, 191, 36, 0.12), inset 0 1px 0 rgba(255,255,255,0.08);
+  }
+  .preset-btn small { display: block; font-size: 9.8px; color: var(--muted); font-weight: 500; margin-top: 2px; }
+  .preset-btn.active small { color: #fde68a; }
+
+  /* Step 2: Hero Verdict Card */
+  .verdict-card {
+    background: linear-gradient(145deg, rgba(251, 191, 36, 0.16) 0%, rgba(15, 26, 47, 0.94) 72%);
+    border: 1px solid var(--amber-border);
+    border-radius: 16px; padding: 11px 12px;
+    display: flex; flex-direction: column; gap: 9px;
+    box-shadow: 0 12px 28px rgba(0,0,0,0.28), inset 0 1px 0 rgba(251, 191, 36, 0.18);
+  }
+  .verdict-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .verdict-title { font-size: 13.6px; font-weight: 800; color: #fef9c3; line-height: 1.38; letter-spacing: -0.25px; }
+  .verdict-sub { font-size: 10.6px; color: var(--text-2); margin-top: 3px; line-height: 1.38; }
+  .verdict-right { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex-shrink: 0; }
+  .verdict-badge {
+    text-align: center; background: rgba(5, 10, 20, 0.72); border: 1px solid rgba(52, 211, 153, 0.45);
+    border-radius: 11px; padding: 5px 9px; min-width: 68px;
+    box-shadow: 0 4px 14px rgba(52, 211, 153, 0.12);
+  }
+  .verdict-badge .num { font-size: 16px; font-weight: 900; color: var(--emerald); font-family: var(--mono); line-height: 1.1; }
+  .verdict-badge .lbl { font-size: 9.5px; color: #a7f3d0; font-weight: 600; margin-top: 2px; }
+  .share-route-btn {
+    border: 1px solid rgba(251, 191, 36, 0.40); background: rgba(5, 10, 20, 0.60); color: #fde68a;
+    font-size: 10px; font-weight: 700; padding: 3px 9px; border-radius: 999px; cursor: pointer; white-space: nowrap;
+    transition: all 0.15s;
+  }
+  .share-route-btn:hover { background: var(--amber); color: #070d18; }
+
+  /* Clean Side-by-Side Comparison Cards */
+  .cmp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .rc {
+    border-radius: 13px; padding: 10px 11px;
+    border: 1px solid var(--border); background: rgba(7, 13, 24, 0.80);
+    display: flex; flex-direction: column; gap: 6px; min-width: 0;
+    transition: border-color 0.2s, transform 0.2s;
+  }
+  .rc.bright {
+    border-color: rgba(251, 191, 36, 0.62);
+    background: linear-gradient(165deg, rgba(251, 191, 36, 0.14), rgba(8, 15, 28, 0.95) 68%);
+    box-shadow: 0 10px 26px rgba(251, 191, 36, 0.12), inset 0 1px 0 rgba(251, 191, 36, 0.22);
+  }
+  .rc-pill { align-self: flex-start; font-size: 10px; font-weight: 800; padding: 3px 8px; border-radius: 999px; letter-spacing: -0.1px; }
+  .rc-pill.fast { background: rgba(148,163,184,0.16); color: #cbd5e1; }
+  .rc-pill.bright { background: var(--amber); color: #070d18; box-shadow: 0 2px 10px rgba(251, 191, 36, 0.35); }
+  .rc-time { font-size: 21px; font-weight: 900; letter-spacing: -0.6px; line-height: 1.05; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .rc-time span { font-size: 10.8px; font-weight: 700; color: var(--muted); margin-left: 3px; }
+  .rc.bright .rc-time span { color: #fde68a; }
+  .meter-wrap { display: flex; flex-direction: column; gap: 4px; }
+  .meter-lbl { display: flex; justify-content: space-between; font-size: 10.6px; color: var(--text-2); }
+  .meter-track { height: 6px; border-radius: 99px; background: rgba(148,163,184,0.16); overflow: hidden; }
+  .meter-fill { height: 100%; border-radius: 99px; transition: width 0.35s var(--ease); }
+  .rc.bright .meter-fill { box-shadow: 0 0 10px rgba(251, 191, 36, 0.40); }
+  .rc-rows { display: flex; flex-direction: column; gap: 3px; font-size: 10.6px; color: var(--text-2); padding-top: 5px; border-top: 1px solid rgba(255,255,255,0.07); }
+  .rc-row { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+  .rc-row span { color: var(--muted); }
+
+  /* Step 3: Walking Style + Time Selector */
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 11px 12px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.04); }
+  .card-hdr { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; gap: 8px; }
+  .card-title { font-size: 12.2px; font-weight: 800; color: var(--text); letter-spacing: -0.2px; }
+  .card-badge {
+    font-size: 10px; font-weight: 700; font-family: var(--mono);
+    color: var(--amber); background: var(--amber-soft);
+    padding: 3px 8px; border-radius: 999px; border: 1px solid rgba(251, 191, 36, 0.30); white-space: nowrap;
+  }
+
+  .mode-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 9px; }
+  .mode-btn {
+    border: 1px solid var(--border); background: rgba(6, 12, 22, 0.72); color: var(--text-2);
+    border-radius: 11px; padding: 7px 4px; cursor: pointer; text-align: center; transition: all 0.16s var(--ease);
+  }
+  .mode-btn:hover { border-color: var(--border-hi); color: #fff; background: rgba(15, 25, 44, 0.85); }
+  .mode-btn.active {
+    border-color: var(--amber); background: var(--amber-soft); color: #fef3c7;
+    box-shadow: 0 4px 14px rgba(251, 191, 36, 0.14);
+  }
+  .mode-btn .m-t { display: block; font-size: 11.4px; font-weight: 800; }
+  .mode-btn .m-s { display: block; font-size: 9.4px; color: var(--muted); margin-top: 2px; }
+  .mode-btn.active .m-s { color: #fde68a; }
+
+  .time-pills { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; }
+  .t-pill {
+    border: 1px solid var(--border); background: rgba(6, 12, 22, 0.68); color: var(--muted);
+    border-radius: 9px; padding: 6px 2px; font-size: 11px; font-weight: 700; cursor: pointer; transition: all 0.15s;
+  }
+  .t-pill:hover { color: var(--text); border-color: var(--border-hi); }
+  .t-pill.active { border-color: var(--cyan); background: var(--cyan-soft); color: #e0f2fe; box-shadow: 0 2px 10px rgba(56, 189, 248, 0.15); }
+
+  details.expert-box { margin-top: 10px; padding-top: 9px; border-top: 1px solid rgba(255,255,255,0.07); }
+  details.expert-box summary {
+    font-size: 10.8px; font-weight: 700; color: var(--muted); cursor: pointer; list-style: none;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  details.expert-box[open] summary { color: var(--amber); margin-bottom: 10px; }
+
+  .slider-group { display: flex; flex-direction: column; gap: 10px; }
+  .slider-hdr { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--text-2); margin-bottom: 4px; }
+  .slider-hdr b { color: var(--amber); font-family: var(--mono); font-size: 11.4px; }
+  input[type=range] {
+    -webkit-appearance: none; appearance: none; width: 100%; height: 5px;
+    border-radius: 99px; background: rgba(148, 163, 184, 0.24); outline: none; cursor: pointer;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none; width: 16px; height: 16px; border-radius: 50%;
+    background: var(--amber); border: 2px solid #fff; box-shadow: 0 0 12px rgba(251, 191, 36, 0.65); cursor: pointer;
+  }
+  .tech-strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
+  .tech-mini { background: rgba(6, 12, 22, 0.72); border: 1px solid var(--border); border-radius: 10px; padding: 7px 6px; text-align: center; }
+  .tech-mini .k { font-size: 9.6px; color: var(--muted); }
+  .tech-mini .v { font-size: 12.6px; font-weight: 800; font-family: var(--mono); margin-top: 2px; }
+
+  .bus-card {
+    display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 14px;
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.11), rgba(10, 17, 30, 0.75));
+    border: 1px solid rgba(56, 189, 248, 0.28); font-size: 11px; line-height: 1.45; color: var(--text-2);
+  }
+  .bus-icon {
+    width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0;
+    background: rgba(56, 189, 248, 0.18); color: #7dd3fc;
+    display: flex; align-items: center; justify-content: center; font-size: 14px;
+  }
+
+  /* Single-Row Floating Bottom Layer Dock */
+  .layer-dock {
+    position: fixed; bottom: 16px; left: calc(clamp(364px, 31vw, 416px) + 28px); z-index: 900;
+    display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; overflow-x: auto;
+    background: var(--glass); border: 1px solid var(--border-hi);
+    backdrop-filter: blur(24px) saturate(140%); -webkit-backdrop-filter: blur(24px) saturate(140%);
+    padding: 5px 7px; border-radius: 14px; box-shadow: var(--shadow-xl);
+    max-width: calc(100vw - clamp(364px, 31vw, 416px) - 215px); transition: left 0.28s var(--ease), max-width 0.28s var(--ease);
+  }
+  .layer-dock::-webkit-scrollbar { display: none; }
+  .layer-dock.expanded { left: 16px; max-width: calc(100vw - 215px); }
+  .dock-btn {
+    border: 1px solid transparent; background: rgba(255,255,255,0.03); color: var(--muted);
+    font-size: 10.6px; font-weight: 700; padding: 5px 9px; border-radius: 9px;
+    cursor: pointer; transition: all 0.15s var(--ease); white-space: nowrap; flex-shrink: 0;
+  }
+  .dock-btn:hover { color: var(--text); background: rgba(255,255,255,0.08); }
+  .dock-btn.on { border-color: rgba(56, 189, 248, 0.48); background: var(--cyan-soft); color: #e0f2fe; }
+  .dock-btn.on.amber { border-color: rgba(251, 191, 36, 0.48); background: var(--amber-soft); color: #fef3c7; }
+  .dock-btn.on.emerald { border-color: rgba(52, 211, 153, 0.48); background: var(--emerald-soft); color: #d1fae5; }
+  .dock-btn.on.coral { border-color: rgba(251, 113, 133, 0.48); background: var(--coral-soft); color: #ffe4e6; }
+
+  /* Compact Floating Legend */
+  .map-legend {
+    position: fixed; bottom: 16px; right: 16px; z-index: 900;
+    background: var(--glass); border: 1px solid var(--border-hi);
+    backdrop-filter: blur(24px) saturate(140%); -webkit-backdrop-filter: blur(24px) saturate(140%);
+    border-radius: 14px; padding: 9px 12px; font-size: 10.4px;
+    box-shadow: var(--shadow-xl); display: flex; flex-direction: column; gap: 5px;
+  }
+  .leg-item { display: flex; align-items: center; gap: 7px; color: var(--text-2); white-space: nowrap; }
+  .leg-line { width: 16px; height: 3px; border-radius: 2px; flex-shrink: 0; }
+  .leg-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .leg-box { width: 12px; height: 10px; border-radius: 3px; flex-shrink: 0; }
+
+  /* Tab 2 & 3 Controls */
+  .intro-note {
+    font-size: 11.2px; color: var(--text-2); line-height: 1.5;
+    background: rgba(5, 10, 20, 0.5); border: 1px solid var(--border);
+    border-radius: 11px; padding: 9px 11px; margin-bottom: 10px;
+  }
+  .field { margin-bottom: 10px; }
+  .field-label { display: block; font-size: 11.2px; color: var(--text); font-weight: 700; margin-bottom: 6px; }
+  .pill-select { display: flex; flex-wrap: wrap; gap: 5px; }
+  .ps-opt {
+    border: 1px solid var(--border); background: rgba(6, 12, 22, 0.76); color: var(--muted);
+    font-size: 10.8px; font-weight: 700; padding: 6px 10px; border-radius: 9px; cursor: pointer; transition: all 0.14s;
+  }
+  .ps-opt:hover { color: var(--text); border-color: var(--border-hi); }
+  .ps-opt.active { border-color: var(--amber); background: var(--amber-soft); color: #fef3c7; }
+  .input-box {
+    width: 100%; background: rgba(6, 12, 22, 0.85); border: 1px solid var(--border);
+    color: var(--text); border-radius: 10px; padding: 8px 10px; font-size: 12px; font-family: inherit;
+  }
+  .input-box:focus { outline: none; border-color: var(--cyan); }
+  .pick-btn {
+    padding: 8px 11px; border-radius: 10px; font-size: 11.2px; font-weight: 700;
+    border: 1px solid var(--border); background: rgba(6, 12, 22, 0.85); color: var(--text-2);
+    cursor: pointer; transition: all 0.15s; white-space: nowrap;
+  }
+  .pick-btn:hover { border-color: var(--cyan); color: #fff; }
+  .pick-btn.picking { border-color: var(--cyan); background: var(--cyan-soft); color: #e0f2fe; }
+  .photo-preview { margin-top: 7px; width: 100%; max-height: 115px; object-fit: cover; border-radius: 10px; border: 1px solid var(--border); display: none; }
+  details.json-drawer { background: rgba(5, 10, 20, 0.72); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin-bottom: 10px; }
+  details.json-drawer summary { font-size: 10.8px; font-weight: 700; color: var(--cyan); cursor: pointer; list-style: none; }
+  .json-pre { margin-top: 7px; font-size: 9.8px; line-height: 1.44; color: #93c5fd; font-family: var(--mono); max-height: 140px; overflow-y: auto; white-space: pre-wrap; }
+
+  .btn-cta {
+    width: 100%; padding: 11px 14px; border-radius: 12px; border: none; cursor: pointer;
+    background: linear-gradient(90deg, #f59e0b 0%, #fbbf24 55%, #fde047 100%);
+    color: #070d18; font-weight: 800; font-size: 12.6px; box-shadow: 0 8px 22px rgba(251, 191, 36, 0.28); transition: all 0.16s;
+  }
+  .btn-cta:hover { transform: translateY(-1px); filter: brightness(1.05); }
+  .btn-cta:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+  .btn-outline {
+    width: 100%; padding: 10px 14px; border-radius: 12px; cursor: pointer;
+    background: var(--cyan-soft); border: 1px solid rgba(56, 189, 248, 0.45);
+    color: #e0f2fe; font-weight: 800; font-size: 12px; transition: all 0.15s;
+  }
+  .btn-outline:hover { background: rgba(56, 189, 248, 0.24); }
+  .sim-switch {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 12px; border-radius: 12px; cursor: pointer;
+    background: var(--violet-soft); border: 1px solid rgba(167, 139, 250, 0.42);
+    font-size: 11px; line-height: 1.42; color: #ede9fe; margin-bottom: 8px;
+  }
+  .sim-switch input { width: 17px; height: 17px; accent-color: var(--violet); flex-shrink: 0; }
+  .report-list { display: flex; flex-direction: column; gap: 6px; max-height: 200px; overflow-y: auto; }
+  .rep-item { background: rgba(6, 12, 22, 0.8); border: 1px solid var(--border); border-radius: 11px; padding: 9px 11px; font-size: 11px; cursor: pointer; transition: all 0.16s var(--ease); }
+  .rep-item:hover { border-color: var(--amber); background: var(--card-hover); transform: translateY(-1px); }
+
+  .kpi-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+  .kpi-box { background: rgba(6, 12, 22, 0.78); border: 1px solid var(--border); border-radius: 12px; padding: 9px 6px; text-align: center; }
+  .kpi-box .k { font-size: 10px; color: var(--muted); }
+  .kpi-box .v { font-size: 14.5px; font-weight: 800; font-family: var(--mono); margin-top: 2px; }
+  .b2g-list { display: flex; flex-direction: column; gap: 6px; max-height: 295px; overflow-y: auto; }
+  .b2g-row { background: rgba(6, 12, 22, 0.78); border: 1px solid var(--border); border-radius: 12px; padding: 9px 11px; cursor: pointer; transition: all 0.16s var(--ease); }
+  .b2g-row:hover { border-color: var(--amber); background: var(--card-hover); transform: translateY(-1px); }
+  .b2g-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .b2g-rank { font-family: var(--mono); font-weight: 800; font-size: 11px; color: var(--amber); min-width: 26px; }
+  .b2g-name { font-weight: 700; font-size: 12px; color: var(--text); flex: 1; }
+  .b2g-score { font-family: var(--mono); font-weight: 800; font-size: 12.4px; color: var(--amber); }
+  .tag-high { font-size: 9.6px; font-weight: 800; padding: 2px 7px; border-radius: 999px; background: var(--coral-soft); color: #fda4af; border: 1px solid rgba(251,113,133,0.4); }
+  .tag-med { font-size: 9.6px; font-weight: 800; padding: 2px 7px; border-radius: 999px; background: var(--amber-soft); color: #fde68a; border: 1px solid rgba(251,191,36,0.35); }
+  .b2g-meta { display: flex; justify-content: space-between; font-size: 10.2px; color: var(--muted); margin-top: 5px; }
+  .sync-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px dashed rgba(148,163,184,0.14); font-size: 10.4px; }
+  .sync-item:last-child { border-bottom: none; }
+
+  .toast {
+    position: fixed; top: 72px; left: 50%; transform: translateX(-50%); z-index: 1100;
+    background: rgba(16, 185, 129, 0.96); color: #052e16; font-weight: 800; font-size: 12px;
+    padding: 9px 18px; border-radius: 999px; box-shadow: 0 14px 36px rgba(0,0,0,0.55);
+    display: none; max-width: 90vw; text-align: center; backdrop-filter: blur(12px);
+  }
+
+  /* Precision Mobile Responsive Layout (360px ~ 820px, ZERO horizontal overflow) */
+  @media (max-width: 820px) {
+    .top-hud { top: 10px; left: 10px; right: 10px; max-width: calc(100vw - 20px); gap: 6px; }
+    .brand-pill { padding: 5px 8px 5px 6px; gap: 7px; border-radius: 13px; }
+    .brand-orb { width: 28px; height: 28px; font-size: 14px; border-radius: 9px; }
+    .brand-name { font-size: 13.5px; }
+    .brand-sub, #btn-guide, .status-chip.live, .status-chip.amber, #btn-hide-drawer, .map-legend { display: none !important; }
+    .telemetry-bar { padding: 4px 5px; gap: 4px; }
+    .status-chip.cyan { font-size: 10.4px; padding: 4px 8px; max-width: 132px; overflow: hidden; text-overflow: ellipsis; }
+    .icon-btn { height: 26px; font-size: 10.5px; padding: 0 7px; }
+    .icon-btn.circle { width: 26px; }
+    .leaflet-top.leaflet-right { top: 56px !important; right: 10px !important; }
+    .drawer {
+      top: auto; left: 8px; right: 8px; bottom: 8px;
+      width: calc(100vw - 16px); max-width: calc(100vw - 16px);
+      height: 49vh; border-radius: 20px;
+    }
+    .drawer.collapsed { height: 106px; }
+    .mobile-handle {
+      display: flex; align-items: center; justify-content: center;
+      padding: 8px 0 3px; cursor: pointer; background: rgba(5,10,20,0.5);
+    }
+    .mobile-handle span { width: 40px; height: 4px; border-radius: 99px; background: rgba(148,163,184,0.45); }
+    .tab-bar-wrap { padding: 6px 10px 7px; }
+    .tab-btn { font-size: 11.2px; padding: 7px 3px; }
+    .tab-pane { padding: 10px 10px 14px; gap: 9px; }
+    .preset-btn { font-size: 10.6px; padding: 7px 8px; }
+    .rc-time { font-size: 19px; }
+    .verdict-title { font-size: 12.6px; }
+    .layer-dock {
+      display: flex; top: 56px; bottom: auto; left: 10px; right: 52px;
+      max-width: calc(100vw - 62px); padding: 4px 6px; border-radius: 12px;
+    }
+    .layer-dock.expanded { left: 10px; max-width: calc(100vw - 62px); }
+    .dock-btn { font-size: 10px; padding: 4px 7px; }
+  }
+</style>
+<link rel="icon" href="data:image/svg+xml,%3C%73%76%67%20%78%6D%6C%6E%73%3D%22%68%74%74%70%3A%2F%2F%77%77%77%2E%77%33%2E%6F%72%67%2F%32%30%30%30%2F%73%76%67%22%20%76%69%65%77%42%6F%78%3D%22%30%20%30%20%36%34%20%36%34%22%3E%3C%72%65%63%74%20%77%69%64%74%68%3D%22%36%34%22%20%68%65%69%67%68%74%3D%22%36%34%22%20%72%78%3D%22%31%34%22%20%66%69%6C%6C%3D%22%68%73%6C%28%33%33%38%20%36%35%25%20%33%32%25%29%22%2F%3E%3C%74%65%78%74%20%78%3D%22%33%32%22%20%79%3D%22%34%33%22%20%74%65%78%74%2D%61%6E%63%68%6F%72%3D%22%6D%69%64%64%6C%65%22%20%66%6F%6E%74%2D%66%61%6D%69%6C%79%3D%22%73%79%73%74%65%6D%2D%75%69%2C%73%61%6E%73%2D%73%65%72%69%66%22%20%66%6F%6E%74%2D%73%69%7A%65%3D%22%33%36%22%20%66%6F%6E%74%2D%77%65%69%67%68%74%3D%22%37%30%30%22%20%66%69%6C%6C%3D%22%77%68%69%74%65%22%3E%EB%B0%9D%3C%2F%74%65%78%74%3E%3C%2F%73%76%67%3E">
+<meta property="og:title" content="밝은 밤 (BrightNight) — 성수 야간 보행환경 · 조명 점검 플랫폼">
+<meta name="twitter:title" content="밝은 밤 (BrightNight) — 성수 야간 보행환경 · 조명 점검 플랫폼">
+</head>
+<body>
+
+<div id="map"></div>
+
+<!-- Floating Top HUD -->
+<div class="top-hud">
+  <div class="brand-pill">
+    <div class="brand-orb">✦</div>
+    <div class="brand-text">
+      <div class="brand-name"><span data-i18n="brand_ko">밝은 밤</span> BrightNight</div>
+      <div class="brand-sub" data-i18n="brand_sub">성수 야간 밝은 길 안내 · 조명 점검 플랫폼</div>
+    </div>
+    <button class="icon-btn" id="btn-guide" data-i18n="btn_guide">? 가이드</button>
+  </div>
+
+  <div class="telemetry-bar">
+    <span class="status-chip live" id="hdr-db-pill"><span class="dot"></span> PostGIS...</span>
+    <span class="status-chip cyan" id="hdr-city-pill">성수카페거리</span>
+    <span class="status-chip amber" id="hdr-perf-pill">A* &lt;0.1ms · 0 LLM</span>
+    <button class="icon-btn" id="btn-lang" title="한국어 / English 전환">EN</button>
+    <button class="icon-btn circle" id="btn-map-theme" title="지도 테마 전환 (다크 / 라이트)">☀️</button>
+  </div>
+</div>
+
+<!-- Reopen Drawer Button (Desktop) -->
+<button class="reopen-btn" id="btn-reopen-drawer">✦ 밝은 밤 패널 열기</button>
+
+<!-- Floating Left Command Drawer / Mobile Bottom Sheet -->
+<aside class="drawer" id="drawer">
+  <div class="mobile-handle" id="mobile-handle" title="패널 접기/펼치기"><span></span></div>
+
+  <div class="tab-bar-wrap">
+    <nav class="tab-bar">
+      <button class="tab-btn active" data-tab="route" data-i18n="tab_route">🗺️ 밝은 길</button>
+      <button class="tab-btn" data-tab="report" data-i18n="tab_report">📷 어둠 제보</button>
+      <button class="tab-btn" data-tab="b2g" data-i18n="tab_b2g">🏛️ 성동구 점검</button>
+    </nav>
+    <button class="icon-btn circle" id="btn-hide-drawer" title="지도 넓게 보기 (패널 숨기기)">«</button>
+  </div>
+
+  <!-- TAB 1: BRIGHT ROUTE -->
+  <div class="tab-pane active" id="tab-route">
+
+    <div class="guide-card" id="guide-card">
+      <div class="guide-head">
+        <span style="font-size:12px;font-weight:800;color:#bae6fd;" data-i18n="guide_title">✦ 처음 오셨나요? 3초 사용법</span>
+        <button class="icon-btn" id="btn-close-guide" style="height:24px;font-size:10.5px;" data-i18n="close">닫기</button>
+      </div>
+      <div class="guide-steps">
+        <div class="g-step"><b data-i18n="g1_t">1. 코스 선택</b><span data-i18n="g1_b">출발·도착 검색, 지도 클릭, 또는 인기 코스를 탭하세요.</span></div>
+        <div class="g-step"><b data-i18n="g2_t">2. 밝기 비교</b><span data-i18n="g2_b">노란선(밝은 길)과 점선(최단 길)을 바로 비교합니다.</span></div>
+        <div class="g-step"><b data-i18n="g3_t">3. 제보 · 점검</b><span data-i18n="g3_b">어두운 골목을 제보하면 성동구 점검에 반영됩니다.</span></div>
+      </div>
+    </div>
+
+    <!-- Step 1: Origin -> Destination + Search Dropdown -->
+    <div class="route-box">
+      <div class="od-wrap">
+        <div class="od-rail">
+          <span class="od-dot-s"></span>
+          <span class="od-line"></span>
+          <span class="od-dot-e"></span>
+        </div>
+        <div class="od-fields">
+          <button class="od-btn" id="btn-pick-start">
+            <div style="min-width:0;flex:1;">
+              <span class="od-btn-lbl" data-i18n="lbl_start">출발지</span>
+              <span class="od-btn-val" id="disp-start">성수역 1번출구</span>
+            </div>
+            <span class="od-btn-act" data-i18n="btn_search_pick">검색·지도</span>
+          </button>
+          <button class="od-btn" id="btn-pick-end">
+            <div style="min-width:0;flex:1;">
+              <span class="od-btn-lbl" data-i18n="lbl_end">도착지</span>
+              <span class="od-btn-val" id="disp-end">광나루로6길</span>
+            </div>
+            <span class="od-btn-act" data-i18n="btn_search_pick">검색·지도</span>
+          </button>
+        </div>
+        <button class="swap-btn" id="btn-swap-od" title="출발·도착 바꾸기">⇅</button>
+      </div>
+
+      <!-- Inline Seongsu Road & Landmark Search Popover -->
+      <div class="search-pop" id="search-pop">
+        <div class="search-top">
+          <input type="text" class="input-box" id="place-search-input" placeholder="성수 도로명·출구 검색 (예: 연무장, 성수역, 광나루)" style="padding:7px 10px;font-size:11.6px;">
+          <button class="pick-btn" id="btn-map-crosshair" style="padding:6px 10px;font-size:11px;">📍 지도 찍기</button>
+        </div>
+        <div class="search-results" id="search-results"></div>
+      </div>
+
+      <div class="chips-hdr">
+        <span data-i18n="preset_hdr">성수 인기 야간 코스 (눌러서 바로 비교)</span>
+        <span style="font-family:var(--mono);font-size:10px;color:var(--amber);" data-i18n="preset_tag">실측 4코스</span>
+      </div>
+      <div class="preset-grid" id="preset-grid"></div>
+    </div>
+
+    <!-- Step 2: Verdict + Clean Comparison -->
+    <div class="verdict-card">
+      <div class="verdict-top">
+        <div style="min-width:0;">
+          <div class="verdict-title" id="verdict-main">성수 실제 보행망을 불러오고 있어요...</div>
+          <div class="verdict-sub" id="verdict-sub">성수 50m 격자 405셀 · 보행로 893개 실시간 분석</div>
+        </div>
+        <div class="verdict-right">
+          <div class="verdict-badge">
+            <div class="num" id="verdict-gain">+0.0</div>
+            <div class="lbl" data-i18n="verdict_lbl">환경 개선</div>
+          </div>
+          <button class="share-route-btn" id="btn-share-route" data-i18n="btn_share">🔗 경로 공유</button>
+        </div>
+      </div>
+
+      <div class="cmp-grid">
+        <div class="rc">
+          <span class="rc-pill fast" data-i18n="pill_fast">가장 빠른 길</span>
+          <div class="rc-time" id="fast-time">-분<span>-km</span></div>
+          <div class="meter-wrap">
+            <div class="meter-lbl"><span data-i18n="lbl_env">야간 보행환경</span><b id="fast-score" style="color:var(--coral);">-점</b></div>
+            <div class="meter-track"><div class="meter-fill" id="fast-bar" style="width:50%;background:var(--coral);"></div></div>
+          </div>
+          <div class="rc-rows">
+            <div class="rc-row"><span data-i18n="lbl_lit">조명 확인 구간</span><b id="fast-lit">-m</b></div>
+            <div class="rc-row"><span data-i18n="lbl_unv">정보 미확인</span><b id="fast-unv" style="color:var(--coral);">-m</b></div>
+          </div>
+        </div>
+
+        <div class="rc bright">
+          <span class="rc-pill bright" data-i18n="pill_bright">✦ 밝은 밤 추천</span>
+          <div class="rc-time" id="safe-time">-분<span>+0초</span></div>
+          <div class="meter-wrap">
+            <div class="meter-lbl"><span data-i18n="lbl_env">야간 보행환경</span><b id="safe-score" style="color:var(--emerald);">-점</b></div>
+            <div class="meter-track"><div class="meter-fill" id="safe-bar" style="width:70%;background:linear-gradient(90deg,var(--amber),var(--emerald));"></div></div>
+          </div>
+          <div class="rc-rows">
+            <div class="rc-row"><span data-i18n="lbl_lit">조명 확인 구간</span><b id="safe-lit" style="color:var(--amber);">-m</b></div>
+            <div class="rc-row"><span data-i18n="lbl_unv">정보 미확인</span><b id="safe-unv" style="color:var(--emerald);">-m</b></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Step 3: Walking Style + Night Time -->
+    <div class="card">
+      <div class="card-hdr">
+        <span class="card-title" data-i18n="style_hdr">어떻게 걸을까요?</span>
+        <span class="card-badge" id="mode-summary-tag">균형 추천 · 23시</span>
+      </div>
+
+      <div class="mode-seg" id="mode-seg">
+        <button class="mode-btn" data-lam="0.40">
+          <span class="m-t" data-i18n="m1_t">⚡ 빠르게</span>
+          <span class="m-s" data-i18n="m1_s">최단 위주</span>
+        </button>
+        <button class="mode-btn active" data-lam="1.80">
+          <span class="m-t" data-i18n="m2_t">✦ 균형 추천</span>
+          <span class="m-s" data-i18n="m2_s">조금 돌아 밝게</span>
+        </button>
+        <button class="mode-btn" data-lam="2.80">
+          <span class="m-t" data-i18n="m3_t">💡 최대 밝기</span>
+          <span class="m-s" data-i18n="m3_s">조명 최우선</span>
+        </button>
+      </div>
+
+      <div class="chips-hdr" style="margin-bottom:6px;">
+        <span data-i18n="time_hdr">귀가 시간대 (성수2가3동 실측 생활인구)</span>
+        <b style="color:var(--cyan);font-family:var(--mono);" id="tel-pop-inline">3.93만명</b>
+      </div>
+      <div class="time-pills" id="time-pills">
+        <button class="t-pill" data-h="20">20시</button>
+        <button class="t-pill" data-h="22">22시</button>
+        <button class="t-pill active" data-h="23">23시</button>
+        <button class="t-pill" data-h="25">01시</button>
+        <button class="t-pill" data-h="27">03시</button>
+      </div>
+
+      <details class="expert-box">
+        <summary>
+          <span data-i18n="expert_hdr">⚙️ 전문가 · 심사위원 세부 조절 (λ · 불리도 r · A*)</span>
+          <span style="font-family:var(--mono);font-size:10.5px;" id="expert-mini-lbl">λ=1.80 ▾</span>
+        </summary>
+        <div class="slider-group">
+          <div>
+            <div class="slider-hdr">
+              <span>환경 가중치 λ (0=최단 ↔ 3=최대 우회)</span>
+              <b id="lambda-lbl">λ = 1.80</b>
+            </div>
+            <input type="range" id="lambda-slider" min="0" max="300" step="10" value="180">
+          </div>
+          <div>
+            <div class="slider-hdr">
+              <span>정밀 시각 조절 (19시 ~ 익일 03시)</span>
+              <b id="hour-lbl">23:00 심야</b>
+            </div>
+            <input type="range" id="hour-slider" min="19" max="27" step="1" value="23">
+          </div>
+        </div>
+        <div class="tech-strip">
+          <div class="tech-mini"><div class="k">최단 불리도 r</div><div class="v" style="color:var(--coral);" id="fast-risk">-</div></div>
+          <div class="tech-mini"><div class="k">추천 불리도 r</div><div class="v" style="color:var(--amber);" id="safe-risk">-</div></div>
+          <div class="tech-mini"><div class="k">미확인 회피</div><div class="v" style="color:var(--emerald);" id="tel-avoid">0m</div></div>
+        </div>
+      </details>
+    </div>
+
+    <div class="bus-card">
+      <div class="bus-icon">🚌</div>
+      <div data-i18n="bus_notice">
+        <b style="color:#bae6fd;">성수역 심야 올빼미버스 N62 안내</b><br>
+        성수역 1·4번출구 (23:40~03:10) · 보행환경 상대비교 안내이며 안전 보장을 의미하지 않습니다.
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 2: FIELD REPORT -->
+  <div class="tab-pane" id="tab-report">
+    <div class="card">
+      <div class="card-hdr">
+        <span class="card-title" data-i18n="rep_title">어두운 골목 · 고장 가로등 제보</span>
+        <span class="card-badge" data-i18n="rep_badge">검토 후 반영</span>
+      </div>
+      <div class="intro-note" data-i18n="rep_intro">
+        지도를 눌러 위치를 찍고 상태를 선택하면 <b>실시간 DB에 안전하게 접수</b>됩니다.<br>
+        허위 제보 방지를 위해 <b style="color:#fde68a;">관리자 확인 전에는 경로를 직접 바꾸지 않으며</b>, 사진만으로 물리 조도(<code>lx</code>)를 단정하지 않습니다.
+      </div>
+      <div class="field">
+        <span class="field-label" data-i18n="rep_f1">1. 어디가 어두웠나요? (자동 위치 매칭)</span>
+        <div style="display:flex;gap:6px;">
+          <input type="text" class="input-box" id="rep-loc-disp" readonly value="성수일로1길 (SS50_R07_C03)">
+          <button class="pick-btn" id="btn-pick-report" data-i18n="btn_pick_map">🎯 지도 찍기</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field-label" data-i18n="rep_f2">2. 가로등 상태는 어땠나요?</span>
+        <div class="pill-select" id="obs-pills">
+          <button class="ps-opt active" data-val="UNLIT_OBSERVED">꺼져 있음</button>
+          <button class="ps-opt" data-val="NO_LAMP_IN_FRAME">가로등 없음</button>
+          <button class="ps-opt" data-val="PARTIAL_OCCLUDED">공사·나무 가림</button>
+          <button class="ps-opt" data-val="LIT_OBSERVED">정상 점등</button>
+          <button class="ps-opt" data-val="UNKNOWN">잘 안 보임</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field-label" data-i18n="rep_f3">3. 체감 밝기는 어느 정도인가요?</span>
+        <div class="pill-select" id="bright-pills">
+          <button class="ps-opt" data-val="VERY_DARK">매우 어두움</button>
+          <button class="ps-opt active" data-val="LOW_LIGHT">어두운 편</button>
+          <button class="ps-opt" data-val="MODERATE">보통</button>
+          <button class="ps-opt" data-val="BRIGHT">밝음</button>
+          <button class="ps-opt" data-val="UNKNOWN">판단 어려움</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field-label" data-i18n="rep_f4">4. 현장 사진 첨부 (선택)</span>
+        <input type="file" class="input-box" id="rep-photo" accept="image/*" style="padding:7px 9px;">
+        <img id="rep-photo-preview" class="photo-preview" alt="제보 사진 미리보기">
+      </div>
+
+      <div class="field">
+        <span class="field-label" data-i18n="rep_f5">5. 간단 메모 (선택 · 개인정보 입력 금지)</span>
+        <textarea class="input-box" id="rep-desc" rows="2" placeholder="예: 성수일로1길 이면골목 보안등이 깜빡거려요"></textarea>
+      </div>
+
+      <details class="json-drawer">
+        <summary>▸ Tier 2 표준 JSON 미리보기 (PROVISIONAL_AI)</summary>
+        <pre class="json-pre" id="rep-json-preview"></pre>
+      </details>
+
+      <button class="btn-cta" id="btn-submit-report" data-i18n="btn_submit">제보 접수하기 (실시간 DB 저장)</button>
+    </div>
+
+    <div class="card">
+      <div class="card-hdr">
+        <span class="card-title" data-i18n="rep_list_title">접수된 현장 제보</span>
+        <span class="card-badge" id="rep-count-tag">0건</span>
+      </div>
+      <label class="sim-switch">
+        <span data-i18n="sim_label">⚡ <b>관리자 승인 시 우회 미리보기</b><br><span style="opacity:0.84;">스위치를 켜면 제보 승인 시 밝은 길의 실시간 우회를 바로 확인합니다</span></span>
+        <input type="checkbox" id="chk-sim-approve">
+      </label>
+      <div class="report-list" id="report-list"></div>
+    </div>
+  </div>
+
+  <!-- TAB 3: B2G SEONGDONG-GU -->
+  <div class="tab-pane" id="tab-b2g">
+    <div class="card">
+      <div class="card-hdr">
+        <span class="card-title" data-i18n="b2g_title">성동구 야간 조명 우선 점검 리포트</span>
+        <span class="card-badge" data-i18n="b2g_badge">개인 이동이력 0건</span>
+      </div>
+      <p style="font-size:11px;color:var(--text-2);line-height:1.48;margin-bottom:10px;" data-i18n="b2g_desc">
+        성수 50m 격자별 보행 밀도와 조명 미확인 구간을 분석해, 성동구청이 가장 먼저 현장 점검해야 할 구역을 자동 도출합니다.
+      </p>
+      <div class="kpi-row" style="margin-bottom:11px;">
+        <div class="kpi-box"><div class="k" data-i18n="k_cells">분석 격자(50m)</div><div class="v" style="color:var(--cyan);" id="b2g-total">405셀</div></div>
+        <div class="kpi-box"><div class="k" data-i18n="k_high">최우선 점검</div><div class="v" style="color:var(--coral);" id="b2g-high">4셀</div></div>
+        <div class="kpi-box"><div class="k" data-i18n="k_unv">조명 미확인</div><div class="v" style="color:var(--amber);" id="b2g-unv">365셀</div></div>
+      </div>
+      <button class="btn-outline" id="btn-download-csv" data-i18n="btn_csv">📥 성동구 점검용 CSV 다운로드 (엑셀 호환 · 405셀)</button>
+    </div>
+
+    <div class="card">
+      <div class="card-hdr">
+        <span class="card-title" data-i18n="b2g_top15">우선 점검 Top 15 (클릭 시 지도 이동)</span>
+        <span class="card-badge">PostGIS View</span>
+      </div>
+      <div class="b2g-list" id="b2g-list"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-hdr">
+        <span class="card-title" data-i18n="b2g_sync">공공데이터 출처 · 최신 갱신 이력</span>
+        <span class="card-badge">실측 감사로그</span>
+      </div>
+      <div id="sync-runs-box"></div>
+    </div>
+  </div>
+</aside>
+
+<!-- Single-Row Floating Bottom Layer Dock (Desktop) -->
+<div class="layer-dock" id="layer-dock">
+  <button class="dock-btn on amber" data-layer="grid">50m 격자</button>
+  <button class="dock-btn on emerald" data-layer="litEdges">💡 조명확인</button>
+  <button class="dock-btn on coral" data-layer="highCells">⚠️ 최우선(4)</button>
+  <button class="dock-btn on emerald" data-layer="stores">🏪 편의점·약국</button>
+  <button class="dock-btn on" data-layer="bus">🚌 N62</button>
+  <button class="dock-btn on coral" data-layer="reports">📷 제보</button>
+</div>
+
+<!-- Compact Floating Legend (Desktop) -->
+<div class="map-legend">
+  <div class="leg-item"><span class="leg-line" style="background:var(--amber-2);box-shadow:0 0 8px var(--amber);"></span> <span data-i18n="leg_bright">밝은 밤 추천 길</span></div>
+  <div class="leg-item"><span class="leg-line" style="border-top:2.5px dashed #cbd5e1;height:0;"></span> <span data-i18n="leg_fast">가장 빠른 길</span></div>
+  <div class="leg-item"><span class="leg-line" style="background:var(--emerald);"></span> <span data-i18n="leg_lit">조명 확인 보행로</span></div>
+  <div class="leg-item"><span class="leg-box" style="background:rgba(251,113,133,0.32);border:1.5px dashed var(--coral);"></span> <span data-i18n="leg_high">최우선 점검 구역</span></div>
+  <div class="leg-item"><span class="leg-dot" style="background:var(--cyan);"></span> N62 · <span class="leg-dot" style="background:var(--emerald);margin-left:3px;"></span> <span data-i18n="leg_store">편의점·약국</span></div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="/config.js"></script>
+<script>
+const appConfig = window.BRIGHTNIGHT_CONFIG || {};
+const SUPABASE_URL = appConfig.supabaseUrl || '';
+const SUPABASE_KEY = appConfig.supabaseAnonKey || '';
+const HALF_LAT = (50 / 111320.0) / 2;
+const HALF_LNG = (50 / (111320.0 * Math.cos(37.5435 * Math.PI / 180))) / 2;
+
+const SEONGSU_POP_BY_HOUR = {19:4.92, 20:4.65, 21:4.38, 22:4.08, 23:3.93, 24:3.74, 25:3.52, 26:3.36, 27:3.21};
+
+const PRESETS = [
+  {
+    id: 'seongsu_gwangnaru',
+    name: '성수역 1번 → 광나루로6길', nameEn: 'Seongsu Exit 1 → Gwangnaru 6-gil',
+    tag: '18초 우회 · 조명 +301m', tagEn: '+18s · Lit +301m',
+    start: [37.54492, 127.05622], end: [37.54719, 127.06073],
+    startLabel: '성수역 1번출구', endLabel: '광나루로6길'
+  },
+  {
+    id: 'achasan_seongsu12',
+    name: '아차산로5길 → 성수이로12길', nameEn: 'Achasan 5-gil → Seongsui 12-gil',
+    tag: '환경 +8.4점 · 미확인 -417m', tagEn: '+8.4pts · Avoid 417m',
+    start: [37.54687, 127.05059], end: [37.53993, 127.05586],
+    startLabel: '아차산로5길', endLabel: '성수이로12길'
+  },
+  {
+    id: 'achasan_yeonmujang15',
+    name: '아차산로5길 → 연무장15길', nameEn: 'Achasan 5-gil → Yeonmujang 15-gil',
+    tag: '조명 +638m · 미확인 -546m', tagEn: 'Lit +638m · Avoid 546m',
+    start: [37.54687, 127.05059], end: [37.54192, 127.05988],
+    startLabel: '아차산로5길', endLabel: '연무장15길'
+  },
+  {
+    id: 'seongsu_seongdeokjeong',
+    name: '성수역 3번 → 성덕정9길', nameEn: 'Seongsu Exit 3 → Seongdeokjeong 9-gil',
+    tag: '성수2가3동 귀가 · 조명 +189m', tagEn: 'Home Walk · Lit +189m',
+    start: [37.54458, 127.05596], end: [37.53980, 127.05030],
+    startLabel: '성수역 3번출구', endLabel: '성덕정9길 주거지'
+  }
+];
+
+const I18N = {
+  ko: {
+    brand_ko: '밝은 밤', brand_sub: '성수 야간 밝은 길 안내 · 조명 점검 플랫폼', btn_guide: '? 가이드',
+    tab_route: '🗺️ 밝은 길', tab_report: '📷 어둠 제보', tab_b2g: '🏛️ 성동구 점검',
+    guide_title: '✦ 처음 오셨나요? 3초 사용법', close: '닫기',
+    g1_t: '1. 코스 선택', g1_b: '출발·도착 검색, 지도 클릭, 또는 인기 코스를 탭하세요.',
+    g2_t: '2. 밝기 비교', g2_b: '노란선(밝은 길)과 점선(최단 길)을 바로 비교합니다.',
+    g3_t: '3. 제보 · 점검', g3_b: '어두운 골목을 제보하면 성동구 점검에 반영됩니다.',
+    lbl_start: '출발지', lbl_end: '도착지', btn_search_pick: '검색·지도',
+    preset_hdr: '성수 인기 야간 코스 (눌러서 바로 비교)', preset_tag: '실측 4코스',
+    verdict_lbl: '환경 개선', btn_share: '🔗 경로 공유',
+    pill_fast: '가장 빠른 길', pill_bright: '✦ 밝은 밤 추천',
+    lbl_env: '야간 보행환경', lbl_lit: '조명 확인 구간', lbl_unv: '정보 미확인',
+    style_hdr: '어떻게 걸을까요?', m1_t: '⚡ 빠르게', m1_s: '최단 위주',
+    m2_t: '✦ 균형 추천', m2_s: '조금 돌아 밝게', m3_t: '💡 최대 밝기', m3_s: '조명 최우선',
+    time_hdr: '귀가 시간대 (성수2가3동 실측 생활인구)',
+    expert_hdr: '⚙️ 전문가 · 심사위원 세부 조절 (λ · 불리도 r · A*)',
+    bus_notice: '<b style="color:#bae6fd;">성수역 심야 올빼미버스 N62 안내</b><br/>성수역 1·4번출구 (23:40~03:10) · 보행환경 상대비교 안내이며 안전 보장을 의미하지 않습니다.',
+    rep_title: '어두운 골목 · 고장 가로등 제보', rep_badge: '검토 후 반영',
+    rep_intro: '지도를 눌러 위치를 찍고 상태를 선택하면 <b>실시간 DB에 안전하게 접수</b>됩니다.<br/>허위 제보 방지를 위해 <b style="color:#fde68a;">관리자 확인 전에는 경로를 직접 바꾸지 않으며</b>, 사진만으로 물리 조도(<code>lx</code>)를 단정하지 않습니다.',
+    rep_f1: '1. 어디가 어두웠나요? (자동 위치 매칭)', btn_pick_map: '🎯 지도 찍기',
+    rep_f2: '2. 가로등 상태는 어땠나요?', rep_f3: '3. 체감 밝기는 어느 정도인가요?',
+    rep_f4: '4. 현장 사진 첨부 (선택)', rep_f5: '5. 간단 메모 (선택 · 개인정보 입력 금지)',
+    btn_submit: '제보 접수하기 (실시간 DB 저장)', rep_list_title: '접수된 현장 제보',
+    sim_label: '⚡ <b>관리자 승인 시 우회 미리보기</b><br/><span style="opacity:0.84;">스위치를 켜면 제보 승인 시 밝은 길의 실시간 우회를 바로 확인합니다</span>',
+    b2g_title: '성동구 야간 조명 우선 점검 리포트', b2g_badge: '개인 이동이력 0건',
+    b2g_desc: '성수 50m 격자별 보행 밀도와 조명 미확인 구간을 분석해, 성동구청이 가장 먼저 현장 점검해야 할 구역을 자동 도출합니다.',
+    k_cells: '분석 격자(50m)', k_high: '최우선 점검', k_unv: '조명 미확인',
+    btn_csv: '📥 성동구 점검용 CSV 다운로드 (엑셀 호환 · 405셀)',
+    b2g_top15: '우선 점검 Top 15 (클릭 시 지도 이동)', b2g_sync: '공공데이터 출처 · 최신 갱신 이력',
+    leg_bright: '밝은 밤 추천 길', leg_fast: '가장 빠른 길', leg_lit: '조명 확인 보행로', leg_high: '최우선 점검 구역', leg_store: '편의점·약국'
+  },
+  en: {
+    brand_ko: 'BrightNight', brand_sub: 'Seongsu Night Walkability & Lighting Platform', btn_guide: '? Guide',
+    tab_route: '🗺️ Bright Walk', tab_report: '📷 Report Dark', tab_b2g: '🏛️ City B2G',
+    guide_title: '✦ New here? 3-Second Guide', close: 'Close',
+    g1_t: '1. Pick Route', g1_b: 'Search Seongsu roads, tap map, or choose a preset walk.',
+    g2_t: '2. Compare', g2_b: 'Compare the glowing Bright Route vs dashed Shortest path.',
+    g3_t: '3. Report & B2G', g3_b: 'Report dark alleys to inform Seongdong-gu inspections.',
+    lbl_start: 'Origin', lbl_end: 'Destination', btn_search_pick: 'Search·Map',
+    preset_hdr: 'Popular Seongsu Night Walks (1-Tap)', preset_tag: '4 Real Walks',
+    verdict_lbl: 'Env Gain', btn_share: '🔗 Share Link',
+    pill_fast: 'Shortest Walk', pill_bright: '✦ BrightNight Pick',
+    lbl_env: 'Walkability Score', lbl_lit: 'Lit Segments', lbl_unv: 'Unverified Area',
+    style_hdr: 'Walking Preference', m1_t: '⚡ Faster', m1_s: 'Near shortest',
+    m2_t: '✦ Balanced', m2_s: 'Brighter detour', m3_t: '💡 Max Lit', m3_s: 'Lighting first',
+    time_hdr: 'Night Hour (Seongsu Empirical Crowd)',
+    expert_hdr: '⚙️ Expert / Judge Controls (λ · Risk r · A*)',
+    bus_notice: '<b style="color:#bae6fd;">Late-Night Owl Bus N62</b><br/>Seongsu Stn Exits 1 & 4 (23:40–03:10) · Relative lighting index only, not a crime-safety guarantee.',
+    rep_title: 'Report Dark Alley or Broken Lamp', rep_badge: 'Admin Review',
+    rep_intro: 'Pin a spot on the map to log a report to <b>live PostGIS DB</b>.<br/><b style="color:#fde68a;">Provisional reports do not alter routes until admin approval</b>, and physical lux (<code>lx</code>) is never inferred from photos.',
+    rep_f1: '1. Location (Auto-snap to 50m Grid)', btn_pick_map: '🎯 Pin Map',
+    rep_f2: '2. Streetlight Observation', rep_f3: '3. Perceived Brightness',
+    rep_f4: '4. Photo Evidence (Optional)', rep_f5: '5. Note (No personal info)',
+    btn_submit: 'Submit Report to Live DB', rep_list_title: 'Recent Field Reports',
+    sim_label: '⚡ <b>Simulate Admin Approval Detour</b><br/><span style="opacity:0.84;">Preview how Weighted A* detours around reported alleys if approved</span>',
+    b2g_title: 'Seongdong-gu Lighting Priority Report', b2g_badge: '0 Personal Traces',
+    b2g_desc: 'Ranks 405 Seongsu 50m walkability cells by pedestrian edge density and unverified lighting to guide municipal field inspections.',
+    k_cells: '50m Grid Cells', k_high: 'HIGH Priority', k_unv: 'Unverified',
+    btn_csv: '📥 Download Seongdong-gu B2G CSV (405 Cells)',
+    b2g_top15: 'Top 15 Priority Cells (Click to Fly)', b2g_sync: 'Public Data Audit Log',
+    leg_bright: 'BrightNight Route', leg_fast: 'Shortest Route', leg_lit: 'Verified Lit Path', leg_high: 'HIGH Priority Cell', leg_store: '24h Store'
+  }
+};
+
+let LANG = 'ko';
+let GRID_CELLS = [], CELL_MAP = new Map(), EDGES = [], NODES = new Map(), ADJ = new Map(), MAIN_NODES = new Set();
+let ANCHORS = [], B2G_ROWS = [], SYNC_RUNS = [], FIELD_REPORTS = [], SEARCH_PLACES = [];
+
+let customStart = [...PRESETS[0].start], customEnd = [...PRESETS[0].end];
+let startLabel = PRESETS[0].startLabel, endLabel = PRESETS[0].endLabel;
+let lambdaVal = 1.80, hourVal = 23, pickMode = null, searchTarget = null, simApproveReports = false;
+let obsValue = 'UNLIT_OBSERVED', brightValue = 'LOW_LIGHT';
+let selectedReportTarget = { lat: 37.542369, lng: 127.047983, cell_id: 'SS50_R07_C03', edge_id: null, road_name: '성수일로1길' };
+let capturedAtIso = new Date().toISOString();
+let darkTilesMode = true;
+
+// Parse optional shared URL params (?s=lat,lng&e=lat,lng&sl=...&el=...&lam=...&h=...)
+(function parseUrlParams() {
+  const sp = new URLSearchParams(window.location.search);
+  const s = sp.get('s'), e = sp.get('e');
+  if (s && e) {
+    const [slat, slng] = s.split(',').map(Number);
+    const [elat, elng] = e.split(',').map(Number);
+    if (!isNaN(slat) && !isNaN(slng) && !isNaN(elat) && !isNaN(elng)) {
+      customStart = [slat, slng]; customEnd = [elat, elng];
+      startLabel = sp.get('sl') || '공유 출발지';
+      endLabel = sp.get('el') || '공유 도착지';
+    }
+  }
+  if (sp.get('lam') && !isNaN(Number(sp.get('lam')))) lambdaVal = Math.max(0, Math.min(3, Number(sp.get('lam'))));
+  if (sp.get('h') && !isNaN(Number(sp.get('h')))) hourVal = Math.max(19, Math.min(27, Number(sp.get('h'))));
+  if (sp.get('lang') === 'en') LANG = 'en';
+})();
+
+const map = L.map('map', { zoomControl: false, preferCanvas: true }).setView([37.5440, 127.0555], 16);
+L.control.zoom({ position: 'topright' }).addTo(map);
+const darkTile = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  attribution: '&copy; OpenStreetMap contributors · Seoul Open Data · PostGIS',
+  className: 'osm-midnight-tiles', maxZoom: 19
+}).addTo(map);
+const lightTile = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  attribution: '&copy; OpenStreetMap contributors · Seoul Open Data · PostGIS',
+  maxZoom: 19
+});
+
+const layerGroups = {
+  grid: L.layerGroup().addTo(map),
+  litEdges: L.layerGroup().addTo(map),
+  highCells: L.layerGroup().addTo(map),
+  stores: L.layerGroup().addTo(map),
+  bus: L.layerGroup().addTo(map),
+  reports: L.layerGroup().addTo(map),
+  routes: L.layerGroup().addTo(map)
+};
+const layerState = { grid: true, litEdges: true, highCells: true, stores: true, bus: true, reports: true };
+const cellRectLayers = new Map();
+
+function showToast(msg, bg = 'rgba(16,185,129,0.96)', color = '#052e16') {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.style.background = bg; t.style.color = color; t.style.display = 'block';
+  clearTimeout(t._tm);
+  t._tm = setTimeout(() => { t.style.display = 'none'; }, 3800);
+}
+
+function fitRouteResponsive(latlngs) {
+  const bounds = L.latLngBounds(latlngs && latlngs.length ? latlngs : [customStart, customEnd]).pad(0.28);
+  if (window.innerWidth <= 820) {
+    const drawerEl = document.getElementById('drawer');
+    const sheetH = drawerEl ? Math.min(window.innerHeight * 0.56, drawerEl.offsetHeight + 24) : window.innerHeight * 0.52;
+    map.fitBounds(bounds, { paddingTopLeft: [24, 66], paddingBottomRight: [24, Math.round(sheetH)] });
+  } else {
+    const hidden = document.getElementById('drawer').classList.contains('hidden-desktop');
+    map.fitBounds(bounds, { paddingTopLeft: [hidden ? 50 : 445, 76], paddingBottomRight: [40, 88] });
+  }
+}
+
+function formatHour(h) {
+  const hh = h >= 24 ? h - 24 : h;
+  if (LANG === 'en') return `${String(hh).padStart(2, '0')}:00`;
+  const tag = h >= 24 ? '새벽' : (h >= 22 ? '심야' : '야간');
+  return `${String(hh).padStart(2, '0')}:00 ${tag}`;
+}
+
+function formatHourShort(h) {
+  const hh = h >= 24 ? h - 24 : h;
+  return LANG === 'en' ? `${String(hh).padStart(2, '0')}:00` : `${String(hh).padStart(2, '0')}시`;
+}
+
+function getModeName(lam) {
+  if (LANG === 'en') return lam <= 0.8 ? 'Faster' : (lam <= 2.2 ? 'Balanced' : 'Max Lit');
+  return lam <= 0.8 ? '빠르게' : (lam <= 2.2 ? '균형 추천' : '최대 밝기');
+}
+
+function applyLang() {
+  const dict = I18N[LANG];
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const k = el.dataset.i18n;
+    if (dict[k] !== undefined) {
+      if (dict[k].includes('<')) el.innerHTML = dict[k];
+      else el.textContent = dict[k];
+    }
+  });
+  document.getElementById('btn-lang').textContent = LANG === 'ko' ? 'EN' : 'KO';
+  document.getElementById('place-search-input').placeholder =
+    LANG === 'ko' ? '성수 도로명·출구 검색 (예: 연무장, 성수역, 광나루)' : 'Search Seongsu roads / exits (e.g. 성수역, 연무장)';
+  renderPresets();
+  updateModeSummary();
+  recomputeAndRenderRoutes();
+}
+
+function updateModeSummary() {
+  document.getElementById('mode-summary-tag').textContent = `${getModeName(lambdaVal)} · ${formatHourShort(hourVal)}`;
+  document.getElementById('expert-mini-lbl').textContent = `λ=${lambdaVal.toFixed(2)} ▾`;
+  document.getElementById('lambda-lbl').textContent = `λ = ${lambdaVal.toFixed(2)}`;
+  document.getElementById('hour-lbl').textContent = formatHour(hourVal);
+  document.getElementById('lambda-slider').value = Math.round(lambdaVal * 100);
+  document.getElementById('hour-slider').value = hourVal;
+
+  document.querySelectorAll('#mode-seg .mode-btn').forEach(btn => {
+    const bl = Number(btn.dataset.lam);
+    const active = (bl === 0.4 && lambdaVal <= 0.8) || (bl === 1.8 && lambdaVal > 0.8 && lambdaVal <= 2.2) || (bl === 2.8 && lambdaVal > 2.2);
+    btn.classList.toggle('active', active);
+  });
+  document.querySelectorAll('#time-pills .t-pill').forEach(btn => {
+    btn.classList.toggle('active', Number(btn.dataset.h) === hourVal);
+  });
+}
+
+function haversineM(lat1, lng1, lat2, lng2) {
+  const R = 6371000;
+  const dLat = (lat2 - lat1) * Math.PI / 180, dLng = (lng2 - lng1) * Math.PI / 180;
+  const a = Math.sin(dLat/2)**2 + Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLng/2)**2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+async function sbFetch(path, opts = {}) {
+  if (!SUPABASE_URL || !SUPABASE_KEY) throw new Error('Set SUPABASE_URL and SUPABASE_ANON_KEY in .env');
+  const headers = Object.assign({
+    'apikey': SUPABASE_KEY, 'Authorization': `Bearer ${SUPABASE_KEY}`, 'Accept': 'application/json'
+  }, opts.headers || {});
+  const res = await fetch(`${SUPABASE_URL}${path}`, Object.assign({}, opts, { headers }));
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+  const txt = await res.text();
+  return txt ? JSON.parse(txt) : null;
+}
+
+function buildGraphFromEdges(edges) {
+  EDGES = edges; NODES = new Map(); ADJ = new Map();
+  for (const e of edges) {
+    const u = Number(e.u_node), v = Number(e.v_node);
+    if (!NODES.has(u)) { NODES.set(u, { lat: Number(e.u_lat), lng: Number(e.u_lng) }); ADJ.set(u, []); }
+    if (!NODES.has(v)) { NODES.set(v, { lat: Number(e.v_lat), lng: Number(e.v_lng) }); ADJ.set(v, []); }
+    ADJ.get(u).push({ to: v, edge: e });
+    ADJ.get(v).push({ to: u, edge: e });
+  }
+  // Compute Largest Connected Component so map clicks NEVER snap to the 13 isolated boundary nodes
+  const visited = new Set();
+  let largest = [];
+  for (const startId of NODES.keys()) {
+    if (visited.has(startId)) continue;
+    const comp = [], q = [startId];
+    visited.add(startId);
+    while (q.length) {
+      const cur = q.pop();
+      comp.push(cur);
+      for (const { to } of (ADJ.get(cur) || [])) {
+        if (!visited.has(to)) { visited.add(to); q.push(to); }
+      }
+    }
+    if (comp.length > largest.length) largest = comp;
+  }
+  MAIN_NODES = new Set(largest);
+}
+
+function buildSearchIndex() {
+  const items = [
+    { name: '성수역 1번출구', sub: '지하철 2호선 · 올빼미 N62', lat: 37.54492, lng: 127.05622 },
+    { name: '성수역 2번출구', sub: '지하철 2호선 · 성수이로 북측', lat: 37.54484, lng: 127.05540 },
+    { name: '성수역 3번출구', sub: '지하철 2호선 · 연무장길 방면', lat: 37.54458, lng: 127.05596 },
+    { name: '성수역 4번출구', sub: '지하철 2호선 · 올빼미 N62', lat: 37.54428, lng: 127.05558 }
+  ];
+  for (const a of ANCHORS) {
+    if (a.kind !== 'night_bus') {
+      items.push({ name: a.name_ko, sub: `${a.category} · ${a.open_hours}`, lat: Number(a.lat), lng: Number(a.lng) });
+    }
+  }
+  const roadAccum = new Map();
+  for (const c of GRID_CELLS) {
+    const rn = c.road_name;
+    if (!rn || rn.startsWith('성수 이면보행로')) continue;
+    if (!roadAccum.has(rn)) roadAccum.set(rn, { sumLat: 0, sumLng: 0, n: 0, high: false });
+    const rec = roadAccum.get(rn);
+    rec.sumLat += Number(c.center_lat); rec.sumLng += Number(c.center_lng); rec.n += 1;
+    if (c.inspection_grade === 'HIGH') rec.high = true;
+  }
+  for (const [rn, rec] of [...roadAccum.entries()].sort((a,b) => a[0].localeCompare(b[0], 'ko'))) {
+    items.push({
+      name: rn,
+      sub: rec.high ? '성수 도로 · 최우선 점검 구역 포함' : `성수 도로 (${rec.n}개 격자)`,
+      lat: rec.sumLat / rec.n, lng: rec.sumLng / rec.n
+    });
+  }
+  SEARCH_PLACES = items;
+}
+
+function findNearestNode(lat, lng) {
+  let bestId = null, bestD = Infinity;
+  const pool = MAIN_NODES.size ? MAIN_NODES : NODES.keys();
+  for (const id of pool) {
+    const pt = NODES.get(id);
+    const d = (pt.lat - lat)**2 + (pt.lng - lng)**2;
+    if (d < bestD) { bestD = d; bestId = id; }
+  }
+  return bestId;
+}
+
+function findNearestCellAndEdge(lat, lng) {
+  let bestCell = null, bestCD = Infinity;
+  for (const c of GRID_CELLS) {
+    const d = (c.center_lat - lat)**2 + (c.center_lng - lng)**2;
+    if (d < bestCD) { bestCD = d; bestCell = c; }
+  }
+  let bestEdge = null, bestED = Infinity;
+  for (const e of EDGES) {
+    const mlat = (Number(e.u_lat) + Number(e.v_lat)) / 2, mlng = (Number(e.u_lng) + Number(e.v_lng)) / 2;
+    const d = (mlat - lat)**2 + (mlng - lng)**2;
+    if (d < bestED) { bestED = d; bestEdge = e; }
+  }
+  return { cell: bestCell, edge: bestEdge };
+}
+
+class MinHeap {
+  constructor() { this.a = []; }
+  push(item) {
+    this.a.push(item);
+    let i = this.a.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (this.a[p][0] <= this.a[i][0]) break;
+      [this.a[p], this.a[i]] = [this.a[i], this.a[p]];
+      i = p;
+    }
+  }
+  pop() {
+    const top = this.a[0], last = this.a.pop();
+    if (this.a.length > 0) {
+      this.a[0] = last;
+      let i = 0, n = this.a.length;
+      while (true) {
+        let l = (i << 1) + 1, r = l + 1, s = i;
+        if (l < n && this.a[l][0] < this.a[s][0]) s = l;
+        if (r < n && this.a[r][0] < this.a[s][0]) s = r;
+        if (s === i) break;
+        [this.a[s], this.a[i]] = [this.a[i], this.a[s]];
+        i = s;
+      }
+    }
+    return top;
+  }
+  get size() { return this.a.length; }
+}
+
+function getEdgeEffectiveRisk(e, hourShift, simDeltaByCell, simDeltaByEdge) {
+  let r = Number(e.risk_r_base) + Number(e.approved_r_delta || 0) + hourShift;
+  if (simApproveReports) {
+    r += Math.max(simDeltaByEdge.get(e.edge_id) || 0, simDeltaByCell.get(e.cell_id) || 0);
+  }
+  return Math.max(0, Math.min(1, r));
+}
+
+function runWeightedAStar(startId, goalId, lam, hourShift, simDeltaByCell, simDeltaByEdge) {
+  const goalPt = NODES.get(goalId);
+  const pq = new MinHeap(), best = new Map(), prev = new Map();
+  best.set(startId, 0);
+  pq.push([0, 0, startId]);
+  while (pq.size > 0) {
+    const [, gCost, u] = pq.pop();
+    if (u === goalId) {
+      const edges = [], nodes = [goalId];
+      let cur = goalId;
+      while (prev.has(cur)) { const [p, edge] = prev.get(cur); edges.push(edge); nodes.push(p); cur = p; }
+      edges.reverse(); nodes.reverse();
+      return { edges, nodes };
+    }
+    if (gCost > (best.get(u) ?? Infinity)) continue;
+    const nbrs = ADJ.get(u) || [];
+    for (let i = 0; i < nbrs.length; i++) {
+      const { to: v, edge } = nbrs[i];
+      if (edge.passable === false) continue;
+      const rEff = getEdgeEffectiveRisk(edge, hourShift, simDeltaByCell, simDeltaByEdge);
+      const ng = gCost + Number(edge.tau_sec) * (1.0 + lam * rEff);
+      if (ng < (best.get(v) ?? Infinity)) {
+        best.set(v, ng); prev.set(v, [u, edge]);
+        const vPt = NODES.get(v);
+        pq.push([ng + haversineM(vPt.lat, vPt.lng, goalPt.lat, goalPt.lng) / 1.25, ng, v]);
+      }
+    }
+  }
+  return null;
+}
+
+function summarizeRoute(res, hourShift, simDeltaByCell, simDeltaByEdge) {
+  if (!res || !res.edges.length) return null;
+  let distM = 0, tauSec = 0, litM = 0, unvM = 0, weightedRisk = 0;
+  for (const e of res.edges) {
+    const len = Number(e.length_m);
+    const rEff = getEdgeEffectiveRisk(e, hourShift, simDeltaByCell, simDeltaByEdge);
+    distM += len; tauSec += Number(e.tau_sec);
+    if (e.lit_tag === 'yes') litM += len;
+    if (e.unverified_flag) unvM += len;
+    weightedRisk += rEff * len;
+  }
+  const avgRisk = distM > 0 ? weightedRisk / distM : 0.5;
+  const envScore = Math.max(0, Math.min(100, 100 * (1 - avgRisk)));
+  const latlngs = res.nodes.map(nid => { const p = NODES.get(nid); return [p.lat, p.lng]; });
+  return { distM, tauSec, tauMin: tauSec / 60, litM, unvM, avgRisk, envScore, latlngs };
+}
+
+function renderStaticLayers() {
+  layerGroups.grid.clearLayers(); layerGroups.litEdges.clearLayers();
+  layerGroups.highCells.clearLayers(); layerGroups.stores.clearLayers(); layerGroups.bus.clearLayers();
+  cellRectLayers.clear();
+
+  for (const c of GRID_CELLS) {
+    const env = Number(c.env_score_base || 50);
+    const isHigh = c.inspection_grade === 'HIGH';
+    const isUnv = Boolean(c.unverified_flag);
+    const fill = isHigh ? '#fb7185' : (env >= 62 ? '#34d399' : (env >= 52 ? '#fbbf24' : '#f97316'));
+    const rect = L.rectangle([
+      [Number(c.center_lat) - HALF_LAT, Number(c.center_lng) - HALF_LNG],
+      [Number(c.center_lat) + HALF_LAT, Number(c.center_lng) + HALF_LNG]
+    ], {
+      color: isHigh ? '#fb7185' : (isUnv ? 'rgba(251,191,36,0.34)' : 'rgba(52,211,153,0.48)'),
+      weight: isHigh ? 1.8 : 0.6, dashArray: isUnv ? '3 3' : null,
+      fillColor: fill, fillOpacity: isHigh ? 0.26 : 0.09
+    });
+    const upd = c.source_updated_at || {};
+    rect.bindPopup(`
+      <div style="min-width:225px;line-height:1.58;font-size:11.6px;">
+        <div style="font-weight:800;color:#fde68a;font-size:13px;margin-bottom:5px;">${c.road_name || '성수 이면보행로'} <span style="color:#94a3b8;font-family:var(--mono);font-size:10.4px;">${c.cell_id}</span></div>
+        <div>야간 보행환경: <b>${Number(c.env_score_base).toFixed(1)}점</b> <span style="color:#94a3b8;">(r=${Number(c.risk_r_base).toFixed(3)})</span></div>
+        <div>성동구 점검 등급: <b style="color:${isHigh?'#fb7185':'#fbbf24'}">${isHigh ? '최우선 점검(HIGH)' : c.inspection_grade}</b> (${Number(c.inspection_priority_score).toFixed(1)}점)</div>
+        <div>OSM 조명 확인: <b>${c.osm_lit_yes_count}개</b> / 전체 ${c.osm_edge_count}구간</div>
+        <div>공공 가로등(15107934): <b style="color:${c.streetlight_status==='CONFIRMED'?'#34d399':'#fda4af'}">${c.streetlight_status === 'CONFIRMED' ? (c.streetlight_count + '기 확인') : '정보 미확인(UNVERIFIED)'}</b></div>
+        <div style="font-size:9.8px;color:#8b9eb8;margin-top:6px;border-top:1px solid rgba(148,163,184,0.18);padding-top:4px;">
+          갱신: OSM ${(upd.osm_overpass || '').slice(0,16)} · 생활인구 ${upd.living_pop_11200690 || '2026-07'}
+        </div>
+      </div>
+    `);
+    rect.addTo(layerGroups.grid);
+    cellRectLayers.set(c.cell_id, rect);
+    if (isHigh) {
+      L.rectangle([
+        [Number(c.center_lat) - HALF_LAT, Number(c.center_lng) - HALF_LNG],
+        [Number(c.center_lat) + HALF_LAT, Number(c.center_lng) + HALF_LNG]
+      ], { color: '#fb7185', weight: 2.2, dashArray: '4 3', fillColor: '#fb7185', fillOpacity: 0.24, interactive: false })
+        .addTo(layerGroups.highCells);
+    }
+  }
+
+  for (const e of EDGES) {
+    if (e.lit_tag === 'yes') {
+      L.polyline([[Number(e.u_lat), Number(e.u_lng)], [Number(e.v_lat), Number(e.v_lng)]], {
+        color: '#34d399', weight: 3.2, opacity: 0.78
+      }).bindTooltip(`💡 ${e.road_name || '보행로'} (조명 확인)`).addTo(layerGroups.litEdges);
+    }
+  }
+
+  for (const a of ANCHORS) {
+    if (a.kind === 'night_bus') {
+      const busIcon = L.divIcon({
+        className: '',
+        html: `<div style="display:inline-flex;align-items:center;gap:3px;background:#0ea5e9;color:#fff;font-weight:800;font-size:10.5px;padding:3px 9px;border-radius:999px;border:1.5px solid #e0f2fe;box-shadow:0 4px 14px rgba(14,165,233,0.55);white-space:nowrap;">🚌 N62</div>`,
+        iconSize: null, iconAnchor: [28, 12]
+      });
+      L.marker([Number(a.lat), Number(a.lng)], { icon: busIcon })
+        .bindPopup(`<b>🚌 ${a.name_ko}</b><br/>${a.open_hours}<br/><span style="color:#94a3b8;font-size:10.6px;">${a.source_note}</span>`)
+        .addTo(layerGroups.bus);
+    } else {
+      L.circleMarker([Number(a.lat), Number(a.lng)], {
+        radius: 5.5, color: '#052e16', weight: 1.5, fillColor: '#34d399', fillOpacity: 0.94
+      }).bindPopup(`<b>🏪 ${a.name_ko}</b> (${a.category})<br/>영업시간: ${a.open_hours}<br/><span style="color:#6ee7b7;font-size:10.6px;">광고와 추천 완전 분리 · 무료 실증 후보</span>`)
+        .addTo(layerGroups.stores);
+    }
+  }
+}
+
+function renderReportsLayer() {
+  layerGroups.reports.clearLayers();
+  const listEl = document.getElementById('report-list');
+  document.getElementById('rep-count-tag').textContent = `${FIELD_REPORTS.length}건`;
+
+  if (!FIELD_REPORTS.length) {
+    listEl.innerHTML = `<div style="font-size:11.2px;color:var(--muted);text-align:center;padding:16px 10px;line-height:1.5;">${LANG === 'en' ? 'No field reports yet. Submit one above to test live DB storage.' : '아직 접수된 제보가 없어요.<br/>위에서 1건 등록하면 실시간 DB에 바로 저장됩니다.'}</div>`;
+    return;
+  }
+
+  listEl.innerHTML = '';
+  for (const r of FIELD_REPORTS) {
+    const ai = r.ai_json || {};
+    const m = L.circleMarker([Number(r.lat), Number(r.lng)], {
+      radius: 7.5, color: '#1e1b4b', weight: 2,
+      fillColor: r.verification_status === 'APPROVED' ? '#fb7185' : '#a78bfa', fillOpacity: 0.96
+    }).bindPopup(`
+      <div style="min-width:210px;line-height:1.55;font-size:11.4px;">
+        <div style="font-weight:800;color:#ddd6fe;">📷 현장 제보 · ${r.cell_id}</div>
+        <div>처리 상태: <b>${r.verification_status === 'APPROVED' ? '승인 완료' : '관리자 확인 대기'}</b></div>
+        <div>관측: <b>${ai.streetlight_observation || 'UNLIT_OBSERVED'}</b> / ${ai.visual_brightness_class || 'LOW_LIGHT'}</div>
+        <div style="margin-top:4px;color:#cbd5e1;">${r.description || '(메모 없음)'}</div>
+      </div>
+    `).addTo(layerGroups.reports);
+
+    const div = document.createElement('div');
+    div.className = 'rep-item';
+    div.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;">
+        <b>${r.cell_id} · ${ai.streetlight_observation || '현장 제보'}</b>
+        <span class="tag-med">${r.verification_status === 'APPROVED' ? '승인됨' : '검토 대기'}</span>
+      </div>
+      <div style="color:var(--text-2);">${r.description || '(메모 없음)'}</div>
+      <div style="color:var(--muted);font-size:9.8px;margin-top:4px;font-family:var(--mono);">반영 Δr=${Number(r.approved_r_delta||0).toFixed(2)} (제안 ${r.suggested_r_delta ?? 'null'}) · ${(r.created_at||'').slice(0,16).replace('T',' ')}</div>
+    `;
+    div.onclick = () => { map.flyTo([Number(r.lat), Number(r.lng)], 17, { duration: 0.6 }); m.openPopup(); };
+    listEl.appendChild(div);
+  }
+}
+
+function renderB2GTable() {
+  const rows = B2G_ROWS.length ? B2G_ROWS : [...GRID_CELLS].sort((a,b) => Number(b.inspection_priority_score) - Number(a.inspection_priority_score));
+  document.getElementById('b2g-total').textContent = `${rows.length}셀`;
+  document.getElementById('b2g-high').textContent = `${rows.filter(r => r.inspection_grade === 'HIGH').length}셀`;
+  document.getElementById('b2g-unv').textContent = `${rows.filter(r => r.unverified_flag).length}셀`;
+
+  const list = document.getElementById('b2g-list');
+  list.innerHTML = '';
+  rows.slice(0, 15).forEach((r, i) => {
+    const score = Number(r.inspection_priority_score);
+    const isHigh = r.inspection_grade === 'HIGH';
+    const el = document.createElement('div');
+    el.className = 'b2g-row';
+    el.innerHTML = `
+      <div class="b2g-top">
+        <span class="b2g-rank">${i+1}위</span>
+        <span class="b2g-name">${r.road_name || r.cell_id}</span>
+        <span class="${isHigh ? 'tag-high' : 'tag-med'}">${isHigh ? '최우선' : '주의'}</span>
+        <span class="b2g-score">${score.toFixed(1)}점</span>
+      </div>
+      <div class="meter-track" style="margin-top:6px;height:4px;">
+        <div class="meter-fill" style="width:${Math.min(100, score)}%;background:${isHigh ? 'var(--coral)' : 'var(--amber)'};"></div>
+      </div>
+      <div class="b2g-meta">
+        <span>${r.cell_id} · 보행로 ${r.osm_edge_count}구간 (조명 ${r.osm_lit_yes_count})</span>
+        <span style="color:${r.streetlight_status==='CONFIRMED'?'var(--emerald)':'#fda4af'}">${r.streetlight_status==='CONFIRMED' ? (r.streetlight_count+'기 확인') : '가로등 미확인'}</span>
+      </div>
+    `;
+    el.onclick = () => {
+      map.flyTo([Number(r.center_lat), Number(r.center_lng)], 18, { duration: 0.65 });
+      const rect = cellRectLayers.get(r.cell_id);
+      if (rect) setTimeout(() => rect.openPopup(), 450);
+    };
+    list.appendChild(el);
+  });
+
+  const syncBox = document.getElementById('sync-runs-box');
+  if (SYNC_RUNS.length) {
+    syncBox.innerHTML = SYNC_RUNS.slice(0, 6).map(s => `
+      <div class="sync-item">
+        <div><b>${s.dataset_name || s.dataset_id}</b></div>
+        <div style="color:#93c5fd;font-family:var(--mono);font-size:10px;white-space:nowrap;">${Number(s.record_count).toLocaleString()}건 · ${s.reference_date || '-'}</div>
+      </div>
+    `).join('');
+  }
+}
+
+function renderPresets() {
+  const presetGrid = document.getElementById('preset-grid');
+  presetGrid.innerHTML = '';
+  PRESETS.forEach((p) => {
+    const isAct = (startLabel === p.startLabel && endLabel === p.endLabel);
+    const b = document.createElement('button');
+    b.className = 'preset-btn' + (isAct ? ' active' : '');
+    b.innerHTML = `${LANG === 'en' ? p.nameEn : p.name}<small>${LANG === 'en' ? p.tagEn : p.tag}</small>`;
+    b.onclick = () => {
+      customStart = [...p.start]; customEnd = [...p.end];
+      startLabel = p.startLabel; endLabel = p.endLabel;
+      closeSearchPop();
+      renderPresets();
+      const routePts = recomputeAndRenderRoutes();
+      fitRouteResponsive(routePts);
+    };
+    presetGrid.appendChild(b);
+  });
+}
+
+function recomputeAndRenderRoutes() {
+  if (!NODES.size) return null;
+  layerGroups.routes.clearLayers();
+
+  document.getElementById('disp-start').textContent = startLabel;
+  document.getElementById('disp-end').textContent = endLabel;
+
+  const pop = SEONGSU_POP_BY_HOUR[hourVal] || 3.93;
+  const hourShift = (4.08 - pop) * 0.045;
+
+  const simDeltaByCell = new Map(), simDeltaByEdge = new Map();
+  if (simApproveReports) {
+    for (const r of FIELD_REPORTS) {
+      const d = Number(r.suggested_r_delta || 0);
+      if (d > 0) {
+        if (r.edge_id) simDeltaByEdge.set(r.edge_id, Math.max(simDeltaByEdge.get(r.edge_id) || 0, d));
+        if (r.cell_id) simDeltaByCell.set(r.cell_id, Math.max(simDeltaByCell.get(r.cell_id) || 0, d));
+      }
+    }
+  }
+
+  const sNode = findNearestNode(customStart[0], customStart[1]);
+  const eNode = findNearestNode(customEnd[0], customEnd[1]);
+
+  const t0 = performance.now();
+  const fastRes = runWeightedAStar(sNode, eNode, 0.0, hourShift, simDeltaByCell, simDeltaByEdge);
+  const safeRes = runWeightedAStar(sNode, eNode, lambdaVal, hourShift, simDeltaByCell, simDeltaByEdge);
+  const elapsedMs = performance.now() - t0;
+
+  const fast = summarizeRoute(fastRes, hourShift, simDeltaByCell, simDeltaByEdge);
+  const safe = summarizeRoute(safeRes, hourShift, simDeltaByCell, simDeltaByEdge);
+  if (!fast || !safe) return null;
+
+  L.polyline(fast.latlngs, { color: '#94a3b8', weight: 4.5, opacity: 0.85, dashArray: '7 7' })
+    .bindTooltip(`가장 빠른 길 (${fast.tauMin.toFixed(1)}분 · ${fast.envScore.toFixed(1)}점)`).addTo(layerGroups.routes);
+
+  L.polyline(safe.latlngs, { color: '#fbbf24', weight: 15, opacity: 0.22, interactive: false }).addTo(layerGroups.routes);
+  L.polyline(safe.latlngs, { color: '#f59e0b', weight: 6, opacity: 0.94 })
+    .bindTooltip(`✦ 밝은 밤 추천 (${safe.tauMin.toFixed(1)}분 · ${safe.envScore.toFixed(1)}점)`).addTo(layerGroups.routes);
+  L.polyline(safe.latlngs, { color: '#fef9c3', weight: 2.8, opacity: 0.95, className: 'bright-route-flow', interactive: false }).addTo(layerGroups.routes);
+
+  const mkPin = (txt, bg, ring) => L.divIcon({
+    className: '',
+    html: `<div style="position:relative;display:inline-flex;align-items:center;gap:5px;background:${bg};color:#070d18;font-weight:800;font-size:11px;padding:4px 10px;border-radius:999px;white-space:nowrap;box-shadow:0 6px 18px rgba(0,0,0,0.55);border:2px solid #fff;">
+      <span style="width:7px;height:7px;border-radius:50%;background:${ring};"></span>${txt}</div>`,
+    iconSize: null, iconAnchor: [52, 14]
+  });
+  const sp = NODES.get(sNode), ep = NODES.get(eNode);
+  const sPref = LANG === 'en' ? 'Start' : '출발';
+  const ePref = LANG === 'en' ? 'End' : '도착';
+  L.marker([sp.lat, sp.lng], { icon: mkPin(`${sPref} · ${startLabel}`, '#38bdf8', '#082f49') }).addTo(layerGroups.routes);
+  L.marker([ep.lat, ep.lng], { icon: mkPin(`${ePref} · ${endLabel}`, '#fbbf24', '#78350f') }).addTo(layerGroups.routes);
+
+  const dtSec = Math.max(0, Math.round(safe.tauSec - fast.tauSec));
+  const dtMin = Math.max(0, safe.tauMin - fast.tauMin);
+  const dtHuman = LANG === 'en'
+    ? (dtSec < 60 ? `${dtSec}s` : `${dtMin.toFixed(1)}m`)
+    : (dtSec < 60 ? `${dtSec}초` : `${dtMin.toFixed(1)}분`);
+  const scoreGain = safe.envScore - fast.envScore;
+  const litGain = Math.round(safe.litM - fast.litM);
+  const unvAvoid = Math.max(0, Math.round(fast.unvM - safe.unvM));
+  const perfStr = elapsedMs < 0.05 ? '<0.1ms' : `${elapsedMs.toFixed(2)}ms`;
+  const uMin = LANG === 'en' ? 'm' : '분';
+  const uPts = LANG === 'en' ? 'pts' : '점';
+
+  document.getElementById('hdr-perf-pill').textContent = `A* ${perfStr} · 0 LLM`;
+  document.getElementById('fast-time').innerHTML = `${fast.tauMin.toFixed(1)}${uMin}<span>${(fast.distM/1000).toFixed(2)}km</span>`;
+  document.getElementById('safe-time').innerHTML = `${safe.tauMin.toFixed(1)}${uMin}<span>+${dtHuman}</span>`;
+  document.getElementById('fast-score').textContent = `${fast.envScore.toFixed(1)}${uPts}`;
+  document.getElementById('safe-score').textContent = `${safe.envScore.toFixed(1)}${uPts}`;
+  document.getElementById('fast-bar').style.width = `${fast.envScore.toFixed(1)}%`;
+  document.getElementById('safe-bar').style.width = `${safe.envScore.toFixed(1)}%`;
+  document.getElementById('fast-lit').textContent = `${Math.round(fast.litM)}m`;
+  document.getElementById('safe-lit').textContent = `${Math.round(safe.litM)}m`;
+  document.getElementById('fast-unv').textContent = `${Math.round(fast.unvM)}m`;
+  document.getElementById('safe-unv').textContent = `${Math.round(safe.unvM)}m`;
+  document.getElementById('fast-risk').textContent = fast.avgRisk.toFixed(3);
+  document.getElementById('safe-risk').textContent = safe.avgRisk.toFixed(3);
+
+  document.getElementById('tel-pop-inline').textContent = LANG === 'en' ? `${(pop*10).toFixed(1)}k` : `${pop.toFixed(2)}만명`;
+  document.getElementById('tel-avoid').textContent = `${unvAvoid}m`;
+  document.getElementById('verdict-gain').textContent = `${scoreGain >= 0 ? '+' : ''}${scoreGain.toFixed(1)}${uPts}`;
+
+  const simTag = simApproveReports && FIELD_REPORTS.length ? (LANG === 'en' ? ' · Sim ON' : ' · 승인 미리보기') : '';
+  if (scoreGain > 0.5) {
+    document.getElementById('verdict-main').textContent = LANG === 'en'
+      ? `Just +${dtHuman} adds ${litGain >= 0 ? '+' + litGain : litGain}m of verified lit walk`
+      : `${dtHuman}만 더 걸으면 조명 확인 구간이 ${litGain >= 0 ? '+' + litGain : litGain}m 늘어나요`;
+    document.getElementById('verdict-sub').textContent = LANG === 'en'
+      ? `Avoids ${unvAvoid}m unverified alley · ${formatHour(hourVal)}${simTag}`
+      : `미확인 골목 ${unvAvoid}m 회피 · ${formatHour(hourVal)} 기준${simTag}`;
+  } else {
+    document.getElementById('verdict-main').textContent = LANG === 'en'
+      ? `Shortest path is already the brightest corridor`
+      : `가장 빠른 길이 이미 가장 밝은 보행축이에요`;
+    document.getElementById('verdict-sub').textContent = `${startLabel} → ${endLabel} · ${formatHour(hourVal)}${simTag}`;
+  }
+  return [...fast.latlngs, ...safe.latlngs];
+}
+
+function buildTier2Payload() {
+  const desc = document.getElementById('rep-desc').value.trim();
+  const deltaMap = { VERY_DARK: 0.35, LOW_LIGHT: 0.25, MODERATE: 0.10, BRIGHT: 0.0, UNKNOWN: null };
+  const prioMap = { VERY_DARK: 'HIGH', LOW_LIGHT: 'MEDIUM', MODERATE: 'LOW', BRIGHT: 'LOW', UNKNOWN: 'UNKNOWN' };
+  const aiJson = {
+    verification_status: 'PROVISIONAL_AI',
+    captured_at: capturedAtIso, is_fresh_observation: true, source: 'USER_REPORT',
+    observable_scope: `${selectedReportTarget.road_name || selectedReportTarget.cell_id} 50m 격자 인근 보행로`,
+    visual_brightness_class: brightValue, estimated_lux_range: null,
+    streetlight_observation: obsValue, hazard_factors: desc ? [desc.slice(0, 80)] : [],
+    confidence: brightValue === 'UNKNOWN' ? 0.35 : 0.78,
+    suggested_r_delta: deltaMap[brightValue], review_required: true, ttl_minutes: 180,
+    b2g_inspection_priority: prioMap[brightValue],
+    user_notice_ko: obsValue === 'UNLIT_OBSERVED' ? '가로등 소등 의심 제보(검토 대기 · 잠정 참고용)' : '현장 보행환경 관측 제보(운영자 검토 대기)'
+  };
+  document.getElementById('rep-json-preview').textContent = JSON.stringify(aiJson, null, 2);
+  document.getElementById('rep-loc-disp').value = `${selectedReportTarget.road_name || '성수 보행로'} (${selectedReportTarget.cell_id})`;
+  return aiJson;
+}
+
+async function submitFieldReport() {
+  const btn = document.getElementById('btn-submit-report');
+  btn.disabled = true; btn.textContent = LANG === 'en' ? 'Saving to Live DB...' : '실시간 DB에 저장하는 중...';
+  try {
+    const aiJson = buildTier2Payload();
+    const desc = document.getElementById('rep-desc').value.trim() || `${aiJson.streetlight_observation} 현장 관측`;
+    const body = {
+      cell_id: selectedReportTarget.cell_id, edge_id: selectedReportTarget.edge_id,
+      lat: selectedReportTarget.lat, lng: selectedReportTarget.lng,
+      captured_at: capturedAtIso, source: 'USER_REPORT', description: desc,
+      verification_status: 'PROVISIONAL_AI', ai_json: aiJson,
+      suggested_r_delta: aiJson.suggested_r_delta, approved_r_delta: 0.0000,
+      ttl_minutes: 180, reviewed_by: null, reviewed_at: null
+    };
+    const saved = await sbFetch('/rest/v1/bn_field_reports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Prefer': 'return=representation' },
+      body: JSON.stringify(body)
+    });
+    if (saved && saved[0]) {
+      FIELD_REPORTS.unshift(saved[0]);
+      renderReportsLayer();
+      if (simApproveReports) recomputeAndRenderRoutes();
+      showToast(LANG === 'en' ? `✓ Saved (${saved[0].cell_id} · Pending Admin Review)` : `✓ 제보가 접수되었어요 (${saved[0].cell_id} · 관리자 확인 후 반영)`);
+      document.getElementById('rep-desc').value = '';
+    }
+  } catch (err) {
+    showToast(`저장 오류: ${err.message.slice(0, 70)}`, '#fb7185', '#450a0a');
+  } finally {
+    btn.disabled = false; btn.textContent = I18N[LANG].btn_submit;
+  }
+}
+
+function downloadB2GCsv() {
+  const rows = B2G_ROWS.length ? B2G_ROWS : GRID_CELLS;
+  const cols = [
+    'cell_id','inspection_grade','inspection_priority_score','road_name',
+    'center_lat','center_lng','osm_edge_count','osm_lit_yes_count','osm_lit_unknown_count',
+    'streetlight_count','streetlight_status','safe_facility_count','safe_facility_status',
+    'realtime_supported','env_score_base','risk_r_base','unverified_flag'
+  ];
+  const esc = v => (v === null || v === undefined) ? '' : ((String(v).includes(',') || String(v).includes('"')) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+  const lines = [cols.join(','), ...rows.map(r => cols.map(c => esc(r[c])).join(','))];
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `brightnight_seongdong_b2g_lighting_report_${new Date().toISOString().slice(0,10)}.csv`;
+  a.click();
+  showToast(`✓ 성동구 점검용 CSV 다운로드 완료 (${rows.length}셀 · 개인 이동이력 0건)`);
+}
+
+// Place/Road Search Popover
+function openSearchPop(which) {
+  if (searchTarget === which && document.getElementById('search-pop').classList.contains('open')) {
+    closeSearchPop(); return;
+  }
+  searchTarget = which;
+  document.getElementById('search-pop').classList.add('open');
+  const inp = document.getElementById('place-search-input');
+  inp.value = '';
+  renderSearchResults('');
+  setTimeout(() => inp.focus(), 40);
+}
+function closeSearchPop() {
+  searchTarget = null;
+  document.getElementById('search-pop').classList.remove('open');
+}
+function renderSearchResults(q) {
+  const box = document.getElementById('search-results');
+  const ql = q.trim().toLowerCase();
+  const matches = (ql ? SEARCH_PLACES.filter(x => x.name.toLowerCase().includes(ql) || x.sub.toLowerCase().includes(ql)) : SEARCH_PLACES).slice(0, 12);
+  if (!matches.length) {
+    box.innerHTML = `<div style="font-size:11px;color:var(--muted);padding:8px;text-align:center;">검색 결과가 없어요. '📍 지도 찍기'로 바로 지정해 보세요.</div>`;
+    return;
+  }
+  box.innerHTML = '';
+  matches.forEach(item => {
+    const b = document.createElement('button');
+    b.className = 'sr-item';
+    b.innerHTML = `<b>${item.name}</b><small>${item.sub}</small>`;
+    b.onclick = () => {
+      if (searchTarget === 'start') { customStart = [item.lat, item.lng]; startLabel = item.name; }
+      else { customEnd = [item.lat, item.lng]; endLabel = item.name; }
+      closeSearchPop();
+      renderPresets();
+      const pts = recomputeAndRenderRoutes();
+      fitRouteResponsive(pts);
+    };
+    box.appendChild(b);
+  });
+}
+
+async function initData() {
+  let loadedFromSupabase = false;
+  try {
+    const [grid, edges, anchors, b2g, reports, syncs] = await Promise.all([
+      sbFetch('/rest/v1/bn_seongsu_grid_50m?select=cell_id,row_idx,col_idx,center_lat,center_lng,road_name,osm_edge_count,osm_lit_yes_count,osm_lit_no_count,osm_lit_unknown_count,streetlight_count,streetlight_status,safe_facility_count,safe_facility_status,realtime_supported,citydata_area_nm,env_score_base,risk_r_base,unverified_flag,inspection_priority_score,inspection_grade,source_updated_at&limit=1000'),
+      sbFetch('/rest/v1/bn_seongsu_edges?select=edge_id,u_node,v_node,u_lat,u_lng,v_lat,v_lng,road_name,highway_type,lit_tag,length_m,tau_sec,cell_id,risk_r_base,approved_r_delta,unverified_flag,passable&limit=1000'),
+      sbFetch('/rest/v1/bn_verified_anchors?select=*&limit=100'),
+      sbFetch('/rest/v1/bn_b2g_lighting_priority?select=*&limit=1000'),
+      sbFetch('/rest/v1/bn_field_reports?select=*&order=created_at.desc&limit=50'),
+      sbFetch('/rest/v1/bn_data_sync_runs?select=*&order=synced_at.desc&limit=10')
+    ]);
+    GRID_CELLS = grid || [];
+    GRID_CELLS.forEach(c => CELL_MAP.set(c.cell_id, c));
+    buildGraphFromEdges(edges || []);
+    ANCHORS = anchors || [];
+    B2G_ROWS = b2g || [];
+    FIELD_REPORTS = reports || [];
+    SYNC_RUNS = syncs || [];
+    loadedFromSupabase = GRID_CELLS.length > 0 && EDGES.length > 0;
+  } catch (err) {
+    console.warn('Supabase REST fallback:', err);
+  }
+
+  if (!loadedFromSupabase) {
+    try {
+      const [gJson, wJson, aJson] = await Promise.all([
+        fetch('./data/seongsu_grid_50m.geojson').then(r => r.json()),
+        fetch('./data/seongsu_walk_graph.json').then(r => r.json()),
+        fetch('./data/seongsu_anchors.json').then(r => r.json())
+      ]);
+      GRID_CELLS = gJson.features.map(f => f.properties);
+      GRID_CELLS.forEach(c => CELL_MAP.set(c.cell_id, c));
+      buildGraphFromEdges(wJson.edges);
+      ANCHORS = aJson;
+      B2G_ROWS = [...GRID_CELLS].sort((a,b) => Number(b.inspection_priority_score) - Number(a.inspection_priority_score));
+      document.getElementById('hdr-db-pill').innerHTML = `<span class="dot" style="background:var(--amber);"></span> 로컬 캐시 (${GRID_CELLS.length}셀)`;
+    } catch (e2) {
+      document.getElementById('hdr-db-pill').innerHTML = '<span class="dot" style="background:var(--coral);"></span> 연결 실패';
+      return;
+    }
+  } else {
+    document.getElementById('hdr-db-pill').innerHTML = `<span class="dot"></span> PostGIS LIVE (${GRID_CELLS.length}셀 · ${EDGES.length}길)`;
+  }
+
+  fetch(`${SUPABASE_URL}/functions/v1/seoul-live?area=${encodeURIComponent('성수카페거리')}`, {
+    headers: { 'apikey': SUPABASE_KEY, 'Authorization': `Bearer ${SUPABASE_KEY}` }
+  }).then(r => r.ok ? r.json() : null).then(d => {
+    const pill = document.getElementById('hdr-city-pill');
+    if (d && d.key_configured && d.data && d.data.congest_lvl) {
+      pill.textContent = `${d.data.area_nm || '성수카페거리'} ${d.data.congest_lvl} (LIVE)`;
+    } else if (d && d.source === 'live_sample_key') {
+      pill.textContent = '성수카페거리 (샘플)';
+    } else {
+      pill.textContent = '성수카페거리 (평균)';
+    }
+  }).catch(() => { document.getElementById('hdr-city-pill').textContent = '성수카페거리'; });
+
+  buildSearchIndex();
+  renderStaticLayers();
+  renderReportsLayer();
+  renderB2GTable();
+  buildTier2Payload();
+  applyLang();
+  const pts = recomputeAndRenderRoutes();
+  setTimeout(() => fitRouteResponsive(pts), 80);
+}
+
+// Event Listeners
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
+    document.getElementById('drawer').classList.remove('collapsed');
+    if (btn.dataset.tab === 'report') buildTier2Payload();
+  };
+});
+
+document.getElementById('mobile-handle').onclick = () => {
+  document.getElementById('drawer').classList.toggle('collapsed');
+  setTimeout(() => fitRouteResponsive(), 280);
+};
+
+document.getElementById('btn-guide').onclick = () => {
+  document.getElementById('guide-card').classList.toggle('open');
+  document.getElementById('drawer').classList.remove('hidden-desktop');
+  document.getElementById('btn-reopen-drawer').classList.remove('show');
+  document.getElementById('layer-dock').classList.remove('expanded');
+};
+document.getElementById('btn-close-guide').onclick = () => document.getElementById('guide-card').classList.remove('open');
+
+document.getElementById('btn-lang').onclick = () => {
+  LANG = (LANG === 'ko') ? 'en' : 'ko';
+  applyLang();
+  renderReportsLayer();
+};
+
+document.getElementById('btn-hide-drawer').onclick = () => {
+  document.getElementById('drawer').classList.add('hidden-desktop');
+  document.getElementById('btn-reopen-drawer').classList.add('show');
+  document.getElementById('layer-dock').classList.add('expanded');
+  setTimeout(() => fitRouteResponsive(), 280);
+};
+document.getElementById('btn-reopen-drawer').onclick = () => {
+  document.getElementById('drawer').classList.remove('hidden-desktop');
+  document.getElementById('btn-reopen-drawer').classList.remove('show');
+  document.getElementById('layer-dock').classList.remove('expanded');
+  setTimeout(() => fitRouteResponsive(), 280);
+};
+
+document.getElementById('btn-map-theme').onclick = (e) => {
+  darkTilesMode = !darkTilesMode;
+  document.body.classList.toggle('light-map', !darkTilesMode);
+  if (darkTilesMode) { map.removeLayer(lightTile); darkTile.addTo(map); e.target.textContent = '☀️'; }
+  else { map.removeLayer(darkTile); lightTile.addTo(map); e.target.textContent = '🌙'; }
+};
+
+document.getElementById('btn-swap-od').onclick = () => {
+  [customStart, customEnd] = [customEnd, customStart];
+  [startLabel, endLabel] = [endLabel, startLabel];
+  renderPresets();
+  recomputeAndRenderRoutes();
+  showToast(LANG === 'en' ? `⇅ Swapped: ${startLabel} → ${endLabel}` : `⇅ 출발지와 도착지를 바꿨어요 (${startLabel} → ${endLabel})`);
+};
+
+document.getElementById('btn-share-route').onclick = () => {
+  const base = `${window.location.origin}${window.location.pathname}`;
+  const qs = new URLSearchParams({
+    s: `${customStart[0].toFixed(5)},${customStart[1].toFixed(5)}`,
+    e: `${customEnd[0].toFixed(5)},${customEnd[1].toFixed(5)}`,
+    sl: startLabel, el: endLabel, lam: lambdaVal.toFixed(2), h: String(hourVal)
+  });
+  const shareUrl = `${base}?${qs.toString()}`;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(shareUrl).then(() => {
+      showToast(LANG === 'en' ? '✓ Route link copied! Share with friends.' : '✓ 현재 밝은 길 링크가 복사되었어요! 카톡으로 바로 공유해 보세요.');
+    }).catch(() => showToast(shareUrl));
+  } else {
+    showToast(shareUrl);
+  }
+};
+
+function setPickMode(mode) {
+  pickMode = (pickMode === mode) ? null : mode;
+  document.getElementById('btn-pick-start').classList.toggle('picking', pickMode === 'start');
+  document.getElementById('btn-pick-end').classList.toggle('picking', pickMode === 'end');
+  document.getElementById('btn-pick-report').classList.toggle('picking', pickMode === 'report');
+  map.getContainer().style.cursor = pickMode ? 'crosshair' : '';
+  if (pickMode) {
+    closeSearchPop();
+    if (window.innerWidth <= 820) document.getElementById('drawer').classList.add('collapsed');
+    const lbl = pickMode === 'start' ? (LANG === 'en' ? 'Origin' : '출발지') : (pickMode === 'end' ? (LANG === 'en' ? 'Destination' : '도착지') : (LANG === 'en' ? 'Dark Spot' : '어두웠던 위치'));
+    showToast(LANG === 'en' ? `Tap the map to set ${lbl}` : `지도를 눌러 ${lbl}를 찍어주세요 (가까운 보행로 자동 연결)`, 'rgba(56,189,248,0.96)', '#082f49');
+  }
+}
+document.getElementById('btn-pick-start').onclick = () => openSearchPop('start');
+document.getElementById('btn-pick-end').onclick = () => openSearchPop('end');
+document.getElementById('btn-map-crosshair').onclick = () => setPickMode(searchTarget || 'start');
+document.getElementById('place-search-input').addEventListener('input', (e) => renderSearchResults(e.target.value));
+document.getElementById('btn-pick-report').onclick = () => setPickMode('report');
+
+map.on('click', (ev) => {
+  if (!pickMode) return;
+  const { lat, lng } = ev.latlng;
+  const snap = findNearestCellAndEdge(lat, lng);
+  if (pickMode === 'start') {
+    customStart = [lat, lng];
+    startLabel = snap.cell ? (snap.cell.road_name || snap.cell.cell_id) : '지정 출발지';
+    setPickMode(null); renderPresets();
+    const pts = recomputeAndRenderRoutes();
+    if (window.innerWidth <= 820) document.getElementById('drawer').classList.remove('collapsed');
+    fitRouteResponsive(pts);
+  } else if (pickMode === 'end') {
+    customEnd = [lat, lng];
+    endLabel = snap.cell ? (snap.cell.road_name || snap.cell.cell_id) : '지정 도착지';
+    setPickMode(null); renderPresets();
+    const pts = recomputeAndRenderRoutes();
+    if (window.innerWidth <= 820) document.getElementById('drawer').classList.remove('collapsed');
+    fitRouteResponsive(pts);
+  } else if (pickMode === 'report') {
+    selectedReportTarget = {
+      lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)),
+      cell_id: snap.cell ? snap.cell.cell_id : 'SS50_R07_C03',
+      edge_id: snap.edge ? snap.edge.edge_id : null,
+      road_name: snap.cell ? snap.cell.road_name : '성수 보행로'
+    };
+    setPickMode(null); buildTier2Payload();
+    if (window.innerWidth <= 820) document.getElementById('drawer').classList.remove('collapsed');
+    showToast(`✓ 위치 지정 완료: ${selectedReportTarget.road_name} (${selectedReportTarget.cell_id})`);
+  }
+});
+
+document.querySelectorAll('#mode-seg .mode-btn').forEach(btn => {
+  btn.onclick = () => { lambdaVal = Number(btn.dataset.lam); updateModeSummary(); recomputeAndRenderRoutes(); };
+});
+document.querySelectorAll('#time-pills .t-pill').forEach(btn => {
+  btn.onclick = () => { hourVal = Number(btn.dataset.h); updateModeSummary(); recomputeAndRenderRoutes(); };
+});
+document.getElementById('lambda-slider').oninput = (e) => { lambdaVal = Number(e.target.value) / 100; updateModeSummary(); recomputeAndRenderRoutes(); };
+document.getElementById('hour-slider').oninput = (e) => { hourVal = Number(e.target.value); updateModeSummary(); recomputeAndRenderRoutes(); };
+
+document.querySelectorAll('.dock-btn').forEach(btn => {
+  btn.onclick = () => {
+    const k = btn.dataset.layer;
+    layerState[k] = !layerState[k];
+    btn.classList.toggle('on', layerState[k]);
+    if (layerState[k]) map.addLayer(layerGroups[k]);
+    else map.removeLayer(layerGroups[k]);
+  };
+});
+
+document.querySelectorAll('#obs-pills .ps-opt').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('#obs-pills .ps-opt').forEach(x => x.classList.remove('active'));
+    btn.classList.add('active'); obsValue = btn.dataset.val; buildTier2Payload();
+  };
+});
+document.querySelectorAll('#bright-pills .ps-opt').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('#bright-pills .ps-opt').forEach(x => x.classList.remove('active'));
+    btn.classList.add('active'); brightValue = btn.dataset.val; buildTier2Payload();
+  };
+});
+document.getElementById('rep-desc').addEventListener('input', buildTier2Payload);
+document.getElementById('rep-photo').addEventListener('change', (e) => {
+  const f = e.target.files && e.target.files[0];
+  capturedAtIso = f && f.lastModified ? new Date(f.lastModified).toISOString() : new Date().toISOString();
+  const img = document.getElementById('rep-photo-preview');
+  if (f) { img.src = URL.createObjectURL(f); img.style.display = 'block'; }
+  else { img.style.display = 'none'; }
+  buildTier2Payload();
+});
+document.getElementById('btn-submit-report').onclick = submitFieldReport;
+document.getElementById('chk-sim-approve').onchange = (e) => {
+  simApproveReports = e.target.checked;
+  recomputeAndRenderRoutes();
+  showToast(simApproveReports ? '⚡ 승인 미리보기 ON — 제보 구간을 피해 밝은 길을 재계산합니다' : '승인 미리보기 OFF — 실제 승인된 데이터만 반영합니다', 'rgba(167,139,250,0.96)', '#1e1b4b');
+};
+document.getElementById('btn-download-csv').onclick = downloadB2GCsv;
+
+initData();
+</script>
+</body>
+</html>

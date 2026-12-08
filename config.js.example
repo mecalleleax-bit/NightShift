@@ -1,0 +1,6 @@
+// The local server generates /config.js from .env at request time.
+// Do not put credentials in this file or commit a real config.js.
+window.BRIGHTNIGHT_CONFIG = {
+  supabaseUrl: "",
+  supabaseAnonKey: ""
+};
